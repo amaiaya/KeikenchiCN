@@ -67,12 +67,17 @@ def export_boundaries_csv(items, outpath):
     """
     rows = []
     for props, geom in items:
+        path_list = [props.get('county', ''), props.get('town', ''), props.get('village', '')]
+        path_list = [p for p in path_list if p and p != '']
+        name = path_list[-1]
+        ext_path = ' '.join(path_list)
+        
         name = props.get('county') if isinstance(props, dict) else ''
         # ext_path: for Kinmen(金門縣) and Lienchiang(連江縣) use 福建省, else 臺灣省
-        if name in ('金門縣', '連江縣'):
-            ext_path = f'福建省 {name}'
+        if props.get('county', '') in ('金門縣', '連江縣'):
+            ext_path = f'臺 福建省 {name}'
         else:
-            ext_path = f'臺灣省 {name}'
+            ext_path = f'臺 臺灣省 {name}'
         # polygon: one polygon as "lon lat,lon lat,..."; multiple polygons separated by ;
         poly_parts = []
         if geom.geom_type == 'Polygon':
@@ -98,12 +103,15 @@ def convert_to_gcj_and_export(items, outpath_gcj):
     """Convert WGS coordinates to GCJ and export to CSV"""
     rows = []
     for props, geom in items:
-        name = props.get('county') if isinstance(props, dict) else ''
+        path_list = [props.get('county', ''), props.get('town', ''), props.get('village', '')]
+        path_list = [p for p in path_list if p and p != '']
+        name = path_list[-1]
+        ext_path = ' '.join(path_list)
         # ext_path: for Kinmen(金門縣) and Lienchiang(連江縣) use 福建省, else 臺灣省
-        if name in ('金門縣', '連江縣'):
-            ext_path = f'福建省 {name}'
+        if props.get('county', '') in ('金門縣', '連江縣'):
+            ext_path = f'臺 福建省 {name}'
         else:
-            ext_path = f'臺灣省 {name}'
+            ext_path = f'臺 臺灣省 {name}'
         # polygon: convert to GCJ and format as "lon lat,lon lat,..."; multiple polygons separated by ;
         poly_parts = []
         if geom.geom_type == 'Polygon':
@@ -137,11 +145,11 @@ if __name__ == '__main__':
     items = read_geojson(path)
     print(f'Loaded {len(items)} geometries from {path}')
     export_boundaries_csv(items, 'taiwan_boundaries_wgs.csv')
-    convert_to_gcj_and_export(items, 'taiwan_boundaries_gcj.csv')
+    # convert_to_gcj_and_export(items, 'taiwan_boundaries_gcj.csv')
 
     # 列出可选项，让用户挑选一个进行可视化
     for i, (props, geom) in enumerate(items):
-        name = props.get('county') if isinstance(props, dict) else None
+        name = props.get('county', '') +' '+ props.get('town', '')
         print(f"[{i}] {name}")
 
     # 读取用户选择的索引（命令行参数优先）
