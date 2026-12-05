@@ -125,7 +125,9 @@ dates.json             每期的显式标签条目 + 有轨迹点的区域及点
 1. `POST /api/save` 带上改动清单（路径 → 新标签）和目标范围；
 2. `serve.py` 读取目标日期的 `add_label_list_fullname_*.json`，把同名条目从所有分类里删掉，
    再按新标签插入，排序后写回（原文件备份为 `*.json.bak`）；
-3. 同时把对应日期的 `history/经过县区名_base-WGS_path-WGS_YYYYMMDD.csv` 重写一遍
+3. 保存完会立刻用 `web/build_data.py` 的解析逻辑重建 `web/data/dates.json` 与 `manifest.levels`，
+   所以直接刷新页面就能看到改动（以前要手动跑一次 build_data）；
+4. 同时把对应日期的 `history/经过县区名_base-WGS_path-WGS_YYYYMMDD.csv` 重写一遍
    （点数保持不变，只更新标签列；当前日期还会刷新根目录那份）；
 4. 勾选「同时更新历史等级」时，按新标签重算该日期的世界/中国/日本等级，
    写回 `total_level.json`（原文件备份为 `total_level.json.bak`）。

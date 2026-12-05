@@ -40,6 +40,30 @@ SAVE_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
+def refresh_web_dates():
+    """保存之后重建网页读的数据：dates.json 与 manifest.levels。
+
+    页面读的是 web/data/dates.json（离线构建出来的），不重建的话刷新也看不到改动。
+    这里直接复用 build_data 的解析逻辑，几秒钟就能跑完。
+    """
+    import sys
+    if str(WEB) not in sys.path:
+        sys.path.insert(0, str(WEB))
+    import build_data as bd
+
+    manifest = load_manifest()
+    datasets = [{"name": ds["name"], "paths": ds["paths"]} for ds in manifest.get("datasets") or []]
+    all_paths = [p for ds in datasets for p in ds["paths"]]
+    dates = bd.build_dates(datasets, all_paths)
+    (DATA_DIR / "dates.json").write_text(
+        json.dumps(dates, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    manifest["dates"] = sorted(dates)
+    manifest["levels"] = {d: info["levels"] for d, info in dates.items()}
+    (DATA_DIR / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    return dates
+
+
 def load_manifest():
     return json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
 
@@ -305,6 +329,12 @@ class Handler(SimpleHTTPRequestHandler):
                     root_target = write_csv(day, paths, labels, counts, root=True)
                     if root_target:
                         written_csv.append(root_target.name)
+
+            # 保存完立刻刷新网页数据，否则刷新页面还是旧的
+            try:
+                refresh_web_dates()
+            except Exception as err:                      # noqa: BLE001
+                print(f"刷新 web/data 失败: {err}")
 
             written_levels = {}
             if sync and TOTAL_LEVEL.exists():
