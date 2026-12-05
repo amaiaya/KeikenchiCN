@@ -17,6 +17,11 @@ const BASEMAPS = {
     url: 'https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
     attrib: '© OpenStreetMap contributors · Humanitarian style',
   },
+  'arcgis-sat': {
+    // Esri World Imagery（注意它的瓦片顺序是 z/y/x）
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attrib: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+  },
 };
 
 const state = {
@@ -932,20 +937,7 @@ function applyHiddenLabels() {
 }
 
 function renderDateTicks() {
-  const box = el('date-ticks');
-  if (!box) return;
-  const dates = state.model.availableDates;
-  const cur = dates.indexOf(state.model.date);
-  box.innerHTML = '';
-  dates.forEach((date, i) => {
-    const tick = document.createElement('button');
-    const dense = dates.length > 24;
-    tick.className = 'tick' + (dense ? ' dense' : '') + (i === cur ? ' on' : '');
-    tick.title = date;
-    tick.style.left = dates.length > 1 ? `${(i / (dates.length - 1)) * 100}%` : '50%';
-    tick.onclick = (e) => { e.preventDefault(); gotoDate(i); };
-    box.appendChild(tick);
-  });
+  // 节点太密，进度条上不再画刻度
 }
 
 function renderTimeline() {

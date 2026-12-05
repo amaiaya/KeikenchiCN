@@ -25,6 +25,7 @@
         <option value="">无底图</option>
         <option value="osm">OpenStreetMap</option>
         <option value="osm-humanitarian">OpenStreetMap 人道主义</option>
+        <option value="arcgis-sat">ArcGIS 卫星</option>
       </select>
     </label>
     <button class="btn" id="btn-reset-view" title="恢复全图视野">复位视野</button>
@@ -50,6 +51,7 @@
             <option value="">无底图</option>
             <option value="osm">OpenStreetMap</option>
             <option value="osm-humanitarian">OpenStreetMap 人道主义</option>
+        <option value="arcgis-sat">ArcGIS 卫星</option>
           </select></div>
           <div class="row"><label><input type="checkbox" id="chk-labels" checked> 显示名称</label></div>
           <div class="row"><label><input type="checkbox" id="chk-attrib" checked> 显示版权信息</label></div>
@@ -73,7 +75,6 @@
             <button class="btn icon" id="btn-prev-date" title="上一期">‹</button>
             <div class="timeline-track">
               <input type="range" id="rng-date" min="0" max="0" value="0" step="1" />
-              <div class="date-ticks" id="date-ticks"></div>
             </div>
             <button class="btn icon" id="btn-next-date" title="下一期">›</button>
             <span class="date" id="date-label">–</span>
