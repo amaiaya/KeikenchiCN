@@ -277,7 +277,8 @@ class Handler(SimpleHTTPRequestHandler):
             changes = payload.get("changes") or []
             target = payload.get("target") or "current"
             current = str(payload.get("currentDate") or "")
-            sync = bool(payload.get("syncLevels", True))
+            # 等级必须跟标签保持一致，不再提供「不重算」的选项
+            sync = True
             manifest = load_manifest()
             dates = load_dates()
 

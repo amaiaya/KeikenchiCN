@@ -702,7 +702,7 @@ async function doSave(mode) {
     target,
     dates,
     currentDate: state.model.date,
-    syncLevels: el('save-levels').checked,
+    syncLevels: true,
     levels: state.model.levelSeries().map((s) => ({ date: s.date, world: s.world, groups: s.groups })),
   };
 
