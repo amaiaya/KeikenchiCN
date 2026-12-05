@@ -86,6 +86,27 @@ export class Model {
     this.recompute();
   }
 
+  /** 重新载入某一期的标签/点数（保存后刷新用，避免整页重载） */
+  reload(dates) {
+    this.dates = dates;
+    this.labelStore = new Map();
+    this.countStore = new Map();
+    for (const date of this.availableDates) {
+      const info = dates[date] || { entries: [], counts: [] };
+      this.labelStore.set(date, new Map(info.entries.map(([p, l]) => [p, l])));
+      const perDs = new Map();
+      for (const ds of this.datasets) perDs.set(ds.id, new Int32Array(ds.regions));
+      for (const [idx, n] of info.counts) {
+        const ds = this.datasetOfIndex(idx);
+        if (ds) perDs.get(ds.id)[idx - ds.offset] = n;
+      }
+      this.countStore.set(date, perDs);
+    }
+    this.effective.clear();
+    this.display.clear();
+    this.recompute();
+  }
+
   /** 保存各数据集当前层级，作为下次打开的默认值 */
   saveLevelPreferences() {
     try {

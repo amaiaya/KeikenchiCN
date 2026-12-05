@@ -729,6 +729,15 @@ async function doSave(mode) {
     el('save-modal').classList.remove('show');
     state.model.dirtyDates.clear();
     state.modelLabelSnapshot();
+    // 服务端已经重建 web/data，这里把最新数据取回来，页面当场就能看到改动
+    try {
+      const fresh = await fetch('data/dates.json', { cache: 'no-store' }).then((r) => r.json());
+      state.model.reload(fresh);
+      refreshDisplayLabels();
+      refreshLabels();
+    } catch (err) {
+      console.warn('刷新标签数据失败，请手动刷新页面', err);
+    }
     updateAll();
   } catch (err) {
     toast(`保存失败：${err.message}（可改用「只下载 JSON」）`, true);
