@@ -60,7 +60,8 @@ CORE = [
          levels=[("特别行政区", "all"), ("堂区", "leaf")]),
     dict(id="taiwan", name="台湾", group="中国",
          file="border_data/taiwan/taiwan_township_boundaries_wgs.csv",
-         levels=[("地区", "all"), ("省", 2), ("县市", 3), ("乡镇市区", "leaf")]),
+         # 默认停在「县市」这一级：乡镇市区有 375 个区域、约 89 万个点，拖动时太重
+         levels=[("地区", "all"), ("省", 2), ("县市", 3), ("乡镇市区", "leaf")], default=2),
     # 日本的 ext_path 深度不一致（北海道多一层振兴局、政令市多一层市），
     # 所以这里只用「都道府县 = 前两段」「市区町村 = 叶子」两级。
     dict(id="japan", name="日本", group="日本",
@@ -552,9 +553,12 @@ def pack_dataset(spec: dict) -> dict:
     (DATA / f"levels_{spec['id']}.json").write_text(
         json.dumps(level_paths, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
-    # 默认层级：最粗、但确实把地区区分开（>=5 个节点）的那一级
-    default_level = next((lv["index"] for lv in level_info if lv["nodes"] >= 5),
-                         level_info[-1]["index"])
+    # 默认层级：数据集显式指定优先；否则取最粗、但确实把地区区分开（>=5 个节点）的那一级
+    if spec.get("default") is not None:
+        default_level = spec["default"]
+    else:
+        default_level = next((lv["index"] for lv in level_info if lv["nodes"] >= 5),
+                             level_info[-1]["index"])
 
     info = {
         "id": spec["id"],
