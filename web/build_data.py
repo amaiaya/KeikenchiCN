@@ -478,7 +478,13 @@ def pack_dataset(spec: dict) -> dict:
                 for i in ids:
                     rings_list.append((entries[i]["path"], entries[i]["rings"]))
         geo_id = spec["id"] if lspec == "leaf" else f"{spec['id']}@L{idx}"
-        raw, stats = build_geometry([{"rings": rings} for _, rings in rings_list])
+        # 写进 geo 的环统一做一次归并+定向：外环正、洞负。
+        # 这一步只影响绘制（拼层级用的是上面的 rings_list，仍然是原始环），
+        # 所以不会破坏「相邻共享边顶点一致」的前提。
+        render_list = []
+        for key, rings in rings_list:
+            render_list.append((key, normalize_rings(rings)))
+        raw, stats = build_geometry([{"rings": rings} for _, rings in render_list])
         out_path = out_dir / f"{geo_id}.bin.gz"
         with gzip.open(out_path, "wb", compresslevel=6) as fh:
             fh.write(raw)

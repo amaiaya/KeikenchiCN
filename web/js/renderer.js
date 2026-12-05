@@ -254,33 +254,6 @@ function ringArea(points) {
   return a / 2;
 }
 
-/** 点是否在环内（射线法） */
-function pointInRing(x, y, points) {
-  let inside = false;
-  const n = points.length / 2;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = points[i * 2];
-    const yi = points[i * 2 + 1];
-    const xj = points[j * 2];
-    const yj = points[j * 2 + 1];
-    if (((yi > y) !== (yj > y)) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-/** 环是否整体落在另一个环里：抽样若干点，多数在内才算 */
-function ringInsideRing(inner, outer) {
-  const n = inner.length / 2;
-  const samples = Math.min(8, n);
-  if (!samples) return false;
-  let hits = 0;
-  for (let k = 0; k < samples; k++) {
-    const i = Math.floor((k * n) / samples);
-    if (pointInRing(inner[i * 2], inner[i * 2 + 1], outer)) hits++;
-  }
-  return hits >= samples * 0.8;
-}
-
 /**
  * 把同一区域的若干环分成「外环 + 各自的洞」。
  * 边界数据里，飞地（如加格达奇区之于鄂伦春自治旗）会写成一条被外环包住的内环，
@@ -294,34 +267,44 @@ function splitOuterAndHoles(rings) {
   if (!n) return [];
   if (n === 1) return [{ outer: valid[0], holes: [] }];
 
-  const signed = valid.map((ring) => ringArea(ring));
-  const areas = signed.map((a) => Math.abs(a));
-  // 打包时用 shapely 合并过，方向可信：外环正、洞负。没有负环时再退回包含关系判断。
-  const hasExplicitHoles = signed.some((a) => a < 0);
+  // 打包时用 shapely 合并过（只有最细一级），方向可信：外环正、洞负。
+  // 没有负环时就全部当外环——不要再用逐点包含检测去猜，
+  // 那是 O(环数² × 采样点 × 环长)，拖动时每帧重建会把主线程拖死。
+  const info = valid.map((ring) => {
+    const area = ringArea(ring);
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = ring[i];
+      const y = ring[i + 1];
+      if (x < minx) minx = x;
+      if (x > maxx) maxx = x;
+      if (y < miny) miny = y;
+      if (y > maxy) maxy = y;
+    }
+    return { ring, area, minx, miny, maxx, maxy };
+  });
+  const hasHoles = info.some((it) => it.area < 0);
+  if (!hasHoles) return info.map((it) => ({ outer: it.ring, holes: [] }));
 
+  // 洞：挂到「包围盒包含它、且面积最小」的外环上（只用 bbox，O(环数²) 次常数比较）
   const parent = new Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
-    const isHole = hasExplicitHoles
-      ? signed[i] < 0
-      : false;
+    if (info[i].area >= 0) continue;
+    const b = info[i];
     let best = -1;
     let bestArea = Infinity;
     for (let j = 0; j < n; j++) {
-      if (i === j) continue;
-      if (!hasExplicitHoles && areas[j] <= areas[i] * 1.05) continue;  // 兜底：外环要明显更大
-      if (hasExplicitHoles) {
-        if (signed[j] < 0) continue;                 // 洞不能当外环
-        if (!isHole) continue;                       // 外环不用找父级
-      }
-      if (!ringInsideRing(valid[i], valid[j])) continue;
-      if (areas[j] < bestArea) { bestArea = areas[j]; best = j; }
+      const o = info[j];
+      if (j === i || o.area < 0) continue;
+      if (o.minx > b.minx || o.maxx < b.maxx || o.miny > b.miny || o.maxy < b.maxy) continue;
+      if (o.area < bestArea) { bestArea = o.area; best = j; }
     }
     parent[i] = best;
   }
 
   const groups = [];
   for (let i = 0; i < n; i++) {
-    if (parent[i] !== -1) continue;
+    if (info[i].area < 0) continue;   // 洞不作为独立区域
     const holes = [];
     for (let j = 0; j < n; j++) if (parent[j] === i) holes.push(valid[j]);
     groups.push({ outer: valid[i], holes });
