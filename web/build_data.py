@@ -426,7 +426,13 @@ def pack_dataset(spec: dict) -> dict:
     entries = []
     bbox = [1e9, 1e9, -1e9, -1e9]
     for row in leaves:
-        rings = normalize_rings(parse_rings(row["polygon"]))
+        raw_rings = parse_rings(row["polygon"])
+        if not raw_rings:
+            continue
+        # 归并后的环（合并接缝、飞地变洞）只用于最细一级：
+        # 粗层级靠有向边抵消来拼接，要求相邻区域共享边的顶点完全一致，
+        # 而归并会重排这些顶点，所以拼接必须用原始环。
+        rings = normalize_rings(raw_rings)
         if not rings:
             continue
         for ring in rings:
@@ -436,7 +442,8 @@ def pack_dataset(spec: dict) -> dict:
                 if lat < bbox[1]: bbox[1] = lat
                 if lon > bbox[2]: bbox[2] = lon
                 if lat > bbox[3]: bbox[3] = lat
-        entries.append({"path": row["path"], "rings": rings})
+        entries.append({"path": row["path"], "rings": raw_rings,
+                        "fill_rings": rings})
 
     if not entries:
         print(f"  ! 跳过 {spec['id']}：没有解析到多边形")
@@ -461,7 +468,8 @@ def pack_dataset(spec: dict) -> dict:
         rings_list = []
         for key, ids in nodes:
             if len(ids) == 1:
-                rings_list.append((key, entries[ids[0]]["rings"]))
+                entry = entries[ids[0]]
+                rings_list.append((key, entry["fill_rings"] if lspec == "leaf" else entry["rings"]))
                 continue
             merged = dissolve_children([entries[i]["rings"] for i in ids])
             if merged:
