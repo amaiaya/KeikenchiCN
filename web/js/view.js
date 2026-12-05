@@ -253,8 +253,8 @@ export class LabelLayer {
       const nodes = model.nodesAtDepth(ds, ds.level);
       for (const node of nodes.values()) {
         if (node.label === 5) continue;
-        const b = node.bbox;
-        if (!(b[2] >= b[0])) continue;
+        const b = node.labelBox || node.bbox;
+        if (!(b[2] > b[0]) || !(b[3] > b[1])) continue;
         const cx = node.anchor ? node.anchor[0] : (b[0] + b[2]) / 2;
         const cy = node.anchor ? node.anchor[1] : (b[1] + b[3]) / 2;
         const p = lonLatToScreen(view, cx, cy);
@@ -264,7 +264,7 @@ export class LabelLayer {
         const right = lonLatToScreen(view, b[2], cy);
         if (!left || !right) continue;
         const w = Math.abs(right[0] - left[0]);
-        if (w < 46) continue;
+        if (w < 46) continue;  // 屏幕上太窄就不挤名字了
         items.push({ x: p[0], y: p[1], w, text: node.path.split(' ').pop(), label: node.label });
       }
     }

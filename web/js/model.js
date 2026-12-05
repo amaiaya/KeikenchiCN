@@ -6,7 +6,7 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionAnchors, computeRegionBBoxes, loadGeometry } from './geo.js';
+import { computeRegionBBoxes, loadGeometry } from './geo.js';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
@@ -44,17 +44,16 @@ export class Model {
     this.dates = dates;
     const prefs = loadLevelPrefs();
     this.datasets = manifest.datasets.map((ds) => {
-      const fallback = ds.defaultLevel || ds.depths[ds.depths.length - 1];
+      const fallback = ds.defaultLevel ?? ds.levels.length - 1;
       const saved = Number(prefs[ds.id]);
       return {
         ...ds,
         loaded: false,
         visible: true,
         counted: true,
-        levelCache: new Map(),   // depth -> { geo, bboxes, paths, starts, leaves, pidx }
-        // 默认显示最高一级行政区；用户改过的层级记录在 localStorage 里
-        level: ds.depths.includes(saved) ? saved : fallback,
-        geo: null,
+        levelCache: new Map(),   // 层级索引 -> { geo, bboxes, anchors, paths, starts, leaves }
+        // 默认显示最粗一级行政区；用户改过的层级记录在 localStorage 里
+        level: ds.levels.some((lv) => lv.index === saved) ? saved : fallback,
       };
     });
     let offset = 0;
@@ -103,7 +102,7 @@ export class Model {
       if (typeof localStorage !== 'undefined') localStorage.removeItem(LEVEL_PREF_KEY);
     } catch { /* 忽略 */ }
     for (const ds of this.datasets) {
-      ds.level = ds.defaultLevel || ds.depths[ds.depths.length - 1];
+      ds.level = ds.defaultLevel ?? ds.levels[ds.levels.length - 1].index;
     }
     this.recompute();
   }
@@ -116,65 +115,32 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
-  /** 载入某个层级的几何；节点到末级区域的映射也在这一步算好（与几何无关，只做一次） */
-  async loadLevel(ds, depth) {
-    if (ds.levelCache.has(depth)) return ds.levelCache.get(depth);
-    const info = ds.levels[String(depth)];
-    if (!info) throw new Error(`${ds.id} 没有第 ${depth} 级数据`);
+  /** 载入某个层级的几何与「节点 → 末级区域」映射 */
+  async loadLevel(ds, index) {
+    if (ds.levelCache.has(index)) return ds.levelCache.get(index);
+    const info = ds.levels.find((lv) => lv.index === index);
+    if (!info) throw new Error(`${ds.id} 没有第 ${index} 级数据`);
+    if (!ds.levelData) {
+      const res = await fetch(`data/${ds.levelPathFile}`);
+      ds.levelData = await res.json();
+    }
     const geo = await loadGeometry(`data/${info.geo}`);
+    const data = ds.levelData[String(index)] || { paths: [], starts: [0], leaves: [] };
     const entry = {
-      depth,
+      index,
+      info,
       geo,
       regions: info.regions,
       bboxes: computeRegionBBoxes(geo),
-      anchors: computeRegionAnchors(geo),
-      paths: null,
-      starts: null,
-      leaves: null,
-      pidx: null,
+      // 标签落点由 build_data.py 算好（面积质心 + 个别手工修正）
+      anchors: Float32Array.from((data.anchors || []).flat()),
+      paths: data.paths,
+      starts: Int32Array.from(data.starts),
+      leaves: Int32Array.from(data.leaves),
     };
-    ds.levelCache.set(depth, entry);
+    ds.levelCache.set(index, entry);
     ds.loaded = true;
-    // 节点路径表（单独文件，避免 manifest 过大）
-    if (!ds.levelPaths) {
-      const res = await fetch(`data/${ds.levelPathFile}`);
-      ds.levelPaths = await res.json();
-    }
-    entry.paths = ds.levelPaths[String(depth)] || [];
-    this.buildNodeIndex(ds, entry);
     return entry;
-  }
-
-  /** 层级里第 i 个节点对应哪些末级区域 */
-  buildNodeIndex(ds, entry) {
-    if (!ds.leafByPrefix) {
-      ds.leafByPrefix = new Map();
-      ds.paths.forEach((path, i) => {
-        const tokens = path.split(' ');
-        for (let d = 1; d <= tokens.length; d++) {
-          const key = `${d}|${tokens.slice(0, d).join(' ')}`;
-          let arr = ds.leafByPrefix.get(key);
-          if (!arr) ds.leafByPrefix.set(key, arr = []);
-          arr.push(i);
-        }
-      });
-    }
-    const n = entry.regions;
-    const starts = new Int32Array(n + 1);
-    const leaves = [];
-    const pidx = new Int32Array(n);
-    const indexOfLeafPath = ds._leafIndex || (ds._leafIndex = new Map(ds.paths.map((p, i) => [p, i])));
-    for (let i = 0; i < n; i++) {
-      starts[i] = leaves.length;
-      const path = entry.paths[i];
-      const arr = ds.leafByPrefix.get(`${entry.depth}|${path}`) || [];
-      for (const leaf of arr) leaves.push(leaf);
-      pidx[i] = indexOfLeafPath.has(path) ? indexOfLeafPath.get(path) : -1;
-    }
-    starts[n] = leaves.length;
-    entry.starts = starts;
-    entry.leaves = Int32Array.from(leaves);
-    entry.pidx = pidx;
   }
 
   /** 当前层级下每个显示区域的标签 */
@@ -328,7 +294,10 @@ export class Model {
           depth,
           ownLabel: store.has(path) ? store.get(path) : NONE_INDEX,
           bbox: [entry.bboxes[i * 4], entry.bboxes[i * 4 + 1], entry.bboxes[i * 4 + 2], entry.bboxes[i * 4 + 3]],
-          anchor: [entry.anchors[i * 2], entry.anchors[i * 2 + 1]],
+          anchor: [entry.anchors[i * 6], entry.anchors[i * 6 + 1]],
+          // 主体那块环的范围，用来判断名字放不放得下（整区 bbox 可能跨到属岛）
+          labelBox: [entry.anchors[i * 6 + 2], entry.anchors[i * 6 + 3],
+                     entry.anchors[i * 6 + 4], entry.anchors[i * 6 + 5]],
         });
       }
     }
@@ -349,6 +318,7 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
+  /** 只修改这一条区域自己的标签；父级标签永远由子级汇总得到 */
   setLabel(path, labelIndex) {
     const store = this.labelStore.get(this.date);
     const tokens = path.split(' ').sort().join(' ');
@@ -359,13 +329,6 @@ export class Model {
     else store.set(path, labelIndex);
     this.dirtyDates.add(this.date);
     this.recompute();
-  }
-
-  setLabelForNode(node, labelIndex, overrideChildren) {
-    if (overrideChildren) {
-      for (const [p] of this.descendantEntries(node.path)) this.labelStore.get(this.date).delete(p);
-    }
-    this.setLabel(node.path, labelIndex);
   }
 
   hasEdits() { return this.dirtyDates.size > 0; }

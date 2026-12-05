@@ -97,11 +97,18 @@ async function boot() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = area.clientWidth;
     const h = area.clientHeight;
+    if (!w || !h) return;
+    if (w === view.width && h === view.height && dpr === renderer.dpr) return;
     renderer.resize(w, h, dpr);
     view.setSize(w, h);
     state.needsRender = true;
   };
+  state.resize = resize;
   window.addEventListener('resize', resize);
+  // 侧栏折叠、窗口尺寸变化等都要跟上，否则标签层会用旧尺寸而偏移
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => resize()).observe(area);
+  }
   resize();
 
   // 载入数据集
@@ -155,10 +162,11 @@ async function ensureLevel(ds) {
   return entry;
 }
 
-async function changeLevel(ds, depth) {
-  ds.level = depth;
+async function changeLevel(ds, index) {
+  ds.level = index;
   state.model.saveLevelPreferences();
-  setLoading(`读取 ${ds.name} 的 ${ds.levelNames[depth] || depth} 边界…`);
+  const info = ds.levels.find((lv) => lv.index === index);
+  setLoading(`读取 ${ds.name} 的${info ? info.name : ''}边界…`);
   await ensureLevel(ds);
   el('loading').classList.add('hide');
   state.model.recompute();
@@ -171,6 +179,7 @@ async function changeLevel(ds, depth) {
 // 渲染循环
 // ---------------------------------------------------------------------------
 function loop() {
+  if (state.resize) state.resize();
   if (state.needsRender) {
     state.needsRender = false;
     const view = state.view.view;
@@ -244,8 +253,16 @@ function handleHover(px, py) {
 
 function nodeOf(ds, index) {
   const nodes = state.model.nodesAtDepth(ds, ds.level);
-  const path = state.model.nodePathOf(ds, index, ds.level);
-  return nodes.get(path) || { path, ids: [index], label: NONE_INDEX, count: 0, depth: ds.level, ownLabel: NONE_INDEX };
+  const path = ds.display && ds.display.paths[index];
+  const node = nodes.get(path);
+  if (node) return node;
+  return { path: path || '', ids: [index], label: NONE_INDEX, count: 0, ownLabel: NONE_INDEX };
+}
+
+/** 当前层级是否最细一级（只有最细一级才能改标签，父级由子级决定） */
+function isLeafLevel(ds) {
+  const info = ds.levels.find((lv) => lv.index === ds.level);
+  return !info || info.leaf;
 }
 
 function handleSelect(px, py) {
@@ -265,31 +282,37 @@ function openEditor(hit) {
   el('editor').classList.add('show');
   el('ed-title').textContent = node.path;
   const pts = state.model.estimatePoints(node.count);
+  const info = ds.levels.find((lv) => lv.index === ds.level);
   const sub = node.ids.length > 1 ? `${node.ids.length} 个子区域 · ` : '';
-  el('ed-meta').innerHTML =
-    `${sub}轨迹点 ${node.count ? `约 ${pts.toLocaleString()} 个` : '0 个'}（抽样 1/10）<br>`
-    + `当前生效标签：<b>${node.label === NONE_INDEX ? '未踏' : LABEL_FULL[node.label]}</b>`
-    + (node.ownLabel !== node.label && node.ownLabel !== NONE_INDEX
-      ? `<br><span style="color:#b45309">自身标签为 ${LABEL_FULL[node.ownLabel]}，但被子级的更高标签覆盖</span>` : '');
+  let meta = `${sub}轨迹点 ${node.count ? `约 ${pts.toLocaleString()} 个` : '0 个'}（抽样 1/10）<br>`
+    + `当前标签：<b>${node.label === NONE_INDEX ? '未踏' : LABEL_FULL[node.label]}</b>`;
+  if (!isLeafLevel(ds)) {
+    meta += `<br><span style="color:#b45309">${info ? info.name : '该层级'}的标签由下一级自动汇总，`
+      + '如需修改请切换到最细一级</span>';
+  }
+  el('ed-meta').innerHTML = meta;
   renderEditorButtons(node);
 }
 
 function renderEditorButtons(node) {
   const wrap = el('ed-buttons');
   wrap.innerHTML = '';
+  const { ds } = state.selectedNode || {};
+  const editable = ds ? isLeafLevel(ds) : false;
   LABEL_FULL.forEach((name, i) => {
     const btn = document.createElement('button');
     btn.className = `label-btn${(i === NONE_INDEX ? node.ownLabel === NONE_INDEX && node.label === NONE_INDEX : node.ownLabel === i) ? ' active' : ''}`;
+    btn.disabled = !editable;
     btn.innerHTML = i < 5
       ? `<span class="dot" style="background:${cssColor(state.palette[i])}"></span>${LABEL_CN[i]}`
       : '<span class="dot" style="background:#fff"></span>未踏';
     btn.onclick = () => {
-      const { ds, node } = state.selectedNode;
-      const override = el('ed-override').checked;
-      state.model.setLabelForNode(node, i === NONE_INDEX ? null : i, override);
+      if (!editable) return;
+      const { ds: cur, node: curNode } = state.selectedNode;
+      state.model.setLabel(curNode.path, i === NONE_INDEX ? null : i);
       refreshDisplayLabels();
       updateAll();
-      openEditor({ ds, index: node.ids[0] });
+      openEditor({ ds: cur, index: state.selected && state.selected.index !== undefined ? state.selected.index : 0 });
     };
     wrap.appendChild(btn);
   });
@@ -438,15 +461,16 @@ function buildUI() {
   window.addEventListener('keydown', (e) => {
     if (e.target.matches('input, select, textarea')) return;
     if (e.key === 'Escape') closeEditor();
-    if (!state.selectedNode) return;
+    if (!state.selectedNode || !state.selected) return;
+    const { ds } = state.selected;
+    if (!isLeafLevel(ds)) return;
     if (e.key >= '1' && e.key <= '5') {
-      const i = Number(e.key) - 1;
-      state.model.setLabelForNode(state.selectedNode.node, i, el('ed-override').checked);
+      state.model.setLabel(state.selectedNode.node.path, Number(e.key) - 1);
       refreshDisplayLabels(); updateAll();
       openEditor(state.selected);
     }
     if (e.key === '0') {
-      state.model.setLabelForNode(state.selectedNode.node, null, false);
+      state.model.setLabel(state.selectedNode.node.path, null);
       refreshDisplayLabels(); updateAll();
       openEditor(state.selected);
     }
@@ -484,11 +508,9 @@ function renderDatasetList() {
         </div>
         <div class="ds-sub">
           <span>层级</span>
-          <select title="默认显示最高一级行政区">${ds.depths.map((d) => {
-            const n = ds.depthCounts ? ds.depthCounts[String(d)] : null;
-            const label = ds.levelNames[d] || `第 ${d} 级`;
-            return `<option value="${d}" ${d === ds.level ? 'selected' : ''}>${label}${n ? ` · ${n}` : ''}</option>`;
-          }).join('')}</select>
+          <select title="默认显示最细一级以外的最高层级">${ds.levels.map((lv) =>
+            `<option value="${lv.index}" ${lv.index === ds.level ? 'selected' : ''}>${lv.name} · ${lv.nodes}</option>`,
+          ).join('')}</select>
         </div>`;
       const chk = box.querySelector('input');
       chk.onchange = async () => {
@@ -846,7 +868,8 @@ function syncHash() {
   params.set('z', v.zoom.toFixed(3));
   params.set('c', `${v.centerLon.toFixed(3)},${v.centerLat.toFixed(3)}`);
   params.set('d', state.model.date);
-  const levels = state.model.datasets.filter((ds) => ds.visible).map((ds) => `${ds.id}:${ds.level}`);
+  const levels = state.model.datasets.filter((ds) => ds.visible)
+    .map((ds) => `${ds.id}:${ds.levels.findIndex((lv) => lv.index === ds.level) + 1}`);
   if (levels.length) params.set('lv', levels.join(','));
   history.replaceState(null, '', `#${params.toString()}`);
 }
@@ -875,9 +898,10 @@ async function applyHash(view) {
   const lv = params.get('lv');
   if (lv) {
     for (const part of lv.split(',')) {
-      const [id, depth] = part.split(':');
+      const [id, ordinal] = part.split(':');
       const ds = state.model.byId.get(id);
-      if (ds && Number(depth) > 0 && ds.depths.includes(Number(depth))) ds.level = Number(depth);
+      const pick = ds && ds.levels[Number(ordinal) - 1];
+      if (pick) ds.level = pick.index;
     }
     for (const ds of state.model.datasets) await ensureLevel(ds);
     state.model.recompute();

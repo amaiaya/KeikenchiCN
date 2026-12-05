@@ -49,52 +49,44 @@ LEVEL_WEIGHTS = [5, 4, 3, 2, 1]
 CORE = [
     dict(id="mainland", name="中国大陆", group="中国",
          file="border_data/mainland/china_mainland_boundaries_wgs.csv",
-         level_names={1: "省级", 2: "地级市", 3: "区/县（各自）"}),
+         levels=[("省级", 1), ("地级市", 2), ("区/县", "leaf")]),
     dict(id="hongkong", name="香港", group="中国",
          file="border_data/hong_kong/hk_boundaries_wgs.csv",
-         level_names={1: "特别行政区", 2: "区议会分区"}),
+         levels=[("区议会分区", "leaf")]),
     dict(id="macau", name="澳门", group="中国",
          file="border_data/macau/mc_boundaries_wgs.csv",
-         level_names={1: "特别行政区", 2: "堂区"}),
+         levels=[("堂区", "leaf")]),
     dict(id="taiwan", name="台湾", group="中国",
          file="border_data/taiwan/taiwan_town_boundaries_wgs.csv",
-         level_names={1: "地区", 2: "省", 3: "县市"}),
+         levels=[("省", 2), ("县市", "leaf")]),
+    # 日本的 ext_path 深度不一致（北海道多一层振兴局、政令市多一层市），
+    # 所以这里只用「都道府县 = 前两段」「市区町村 = 叶子」两级。
     dict(id="japan", name="日本", group="日本",
          file="border_data/japan/japan_boundaries_wgs.csv",
-         level_names={1: "全国", 2: "都道府县", 3: "市区町村", 4: "市辖区", 5: "末级（各自）"}),
+         levels=[("都道府县", 2), ("市区町村", "leaf")]),
 ]
 
 EXTRA = [
     dict(id="southkorea", name="韩国", group="朝鲜半岛",
-         file="border_data/south_korea/sk_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "市郡区"}),
+         file="border_data/south_korea/sk_boundaries_wgs.csv", levels=[("市郡区", "leaf")]),
     dict(id="northkorea", name="朝鲜", group="朝鲜半岛",
-         file="border_data/north_korea/nk_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "道", 3: "市郡", 4: "市郡"}),
+         file="border_data/north_korea/nk_boundaries_wgs.csv", levels=[("道", 2), ("市郡", "leaf")]),
     dict(id="vietnam", name="越南", group="东南亚",
-         file="border_data/vietnam/vn_2_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "省", 3: "县郡"}),
+         file="border_data/vietnam/vn_2_boundaries_wgs.csv", levels=[("省", 2), ("县郡", "leaf")]),
     dict(id="kazakhstan", name="哈萨克斯坦", group="中亚",
-         file="border_data/kazakhstan/kz_boundaries_wgs.csv",
-         level_names={1: "全国", 2: "州", 3: "区", 4: "区", 5: "区"}),
+         file="border_data/kazakhstan/kz_boundaries_wgs.csv", levels=[("州", 2), ("区", "leaf")]),
     dict(id="uzbekistan", name="乌兹别克斯坦", group="中亚",
-         file="border_data/OSM/Uzbekistan_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "州", 3: "区"}),
+         file="border_data/OSM/Uzbekistan_boundaries_wgs.csv", levels=[("州", 2), ("区", "leaf")]),
     dict(id="tajikistan", name="塔吉克斯坦", group="中亚",
-         file="border_data/OSM/Tajikistan_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "州", 3: "区"}),
+         file="border_data/OSM/Tajikistan_boundaries_wgs.csv", levels=[("州", 2), ("区", "leaf")]),
     dict(id="mongolia", name="蒙古", group="中亚",
-         file="border_data/GeoBoundaries/MNG/MNG_ADM2_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "省"}),
+         file="border_data/GeoBoundaries/MNG/MNG_ADM2_boundaries_wgs.csv", levels=[("省", 2), ("县", "leaf")]),
     dict(id="kyrgyzstan", name="吉尔吉斯斯坦", group="中亚",
-         file="border_data/GeoBoundaries/KGZ/KGZ_ADM2_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "州"}),
+         file="border_data/GeoBoundaries/KGZ/KGZ_ADM2_boundaries_wgs.csv", levels=[("州", 2), ("区", "leaf")]),
     dict(id="turkmenistan", name="土库曼斯坦", group="中亚",
-         file="border_data/GeoBoundaries/TKM/TKM_ADM2_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "州"}),
+         file="border_data/GeoBoundaries/TKM/TKM_ADM2_boundaries_wgs.csv", levels=[("州", 2), ("区", "leaf")]),
     dict(id="russia", name="俄罗斯", group="其他",
-         file="border_data/GeoBoundaries/RUS/RUS_ADM1_boundaries_wgs.csv",
-         level_names={1: "国家", 2: "联邦主体"}),
+         file="border_data/GeoBoundaries/RUS/RUS_ADM1_boundaries_wgs.csv", levels=[("联邦主体", "leaf")]),
 ]
 
 
@@ -240,18 +232,74 @@ def dissolve_rings(children: list[list[list[tuple[int, int]]]]) -> list[list[tup
     return loops
 
 
-def build_level_geometry(leaves: list[dict], depth: int):
-    """按层级合并出父级轮廓，返回 [(path, rings)]。"""
+def level_key(tokens: list[str], spec) -> str:
+    """层级定义 -> 节点路径。spec 为整数表示取前 N 段，'leaf' 表示整条路径。"""
+    if spec == "leaf":
+        return " ".join(tokens)
+    return " ".join(tokens[: int(spec)])
+
+
+def build_level_nodes(leaves: list[dict], spec):
+    """按层级把叶子分组，返回 [(node_path, [leaf_index...])]，按路径排序。"""
     groups = defaultdict(list)
-    for entry in leaves:
-        tokens = tuple(entry["path"].split())
-        groups[tokens[:depth]].append(entry["rings"])
-    out = []
-    for key in sorted(groups):
-        rings = dissolve_rings(groups[key])
-        if rings:
-            out.append((" ".join(key), rings))
-    return out
+    for idx, entry in enumerate(leaves):
+        groups[level_key(entry["path"].split(), spec)].append(idx)
+    return [(key, groups[key]) for key in sorted(groups)]
+
+
+def dissolve_children(children: list[list[list[tuple[int, int]]]]):
+    return dissolve_rings(children)
+
+
+
+def ring_centroid(ring):
+    """多边形面积质心；拿不到面积时返回 None。"""
+    area = 0.0
+    cx = cy = 0.0
+    n = len(ring)
+    for i in range(n):
+        x0, y0 = ring[i]
+        x1, y1 = ring[(i + 1) % n]
+        cross = x0 * y1 - x1 * y0
+        area += cross
+        cx += (x0 + x1) * cross
+        cy += (y0 + y1) * cross
+    area *= 0.5
+    if area == 0:
+        return None
+    return (cx / (6 * area), cy / (6 * area), abs(area))
+
+
+def label_anchor(rings, path=None):
+    """标签落点与「主体范围」。
+
+    落点取面积最大那块环的质心；同时返回这块环的包围盒，供前端判断
+    「这块地方在屏幕上够不够大、放不放得下名字」。用整个行政区的 bbox 不行：
+    像东京都带着冲之鸟岛，bbox 会横跨 15 个经度。
+    """
+    override = ANCHOR_OVERRIDES.get(path or "")
+    best = None
+    best_area = -1.0
+    for ring in rings:
+        c = ring_centroid(ring)
+        if c and c[2] > best_area:
+            best_area = c[2]
+            best = (c, ring)
+    if not best:
+        return None
+    (cx, cy, _area), ring = best
+    xs = [q[0] for q in ring]
+    ys = [q[1] for q in ring]
+    lon, lat = override if override else (cx / SCALE, cy / SCALE)
+    return (lon, lat, min(xs) / SCALE, min(ys) / SCALE, max(xs) / SCALE, max(ys) / SCALE)
+
+
+# 形状特殊、质心明显偏离视觉中心的行政区（经纬度手工指定）
+ANCHOR_OVERRIDES = {
+    # 东京都是细长的马蹄形，还环抱着东京湾，面积质心会落到西部山区；
+    # 这里放在 23 区一带，看起来才在正中间。
+    "日本 東京都": (139.70, 35.70),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +345,7 @@ def pack_dataset(spec: dict) -> dict:
     if not path.exists():
         print(f"  ! 跳过 {spec['id']}：找不到 {path}")
         return None
-    leaves, max_deep = read_dataset_rows(path)
+    leaves, _max_deep = read_dataset_rows(path)
     entries = []
     bbox = [1e9, 1e9, -1e9, -1e9]
     for row in leaves:
@@ -311,78 +359,103 @@ def pack_dataset(spec: dict) -> dict:
                 if lat < bbox[1]: bbox[1] = lat
                 if lon > bbox[2]: bbox[2] = lon
                 if lat > bbox[3]: bbox[3] = lat
-        entries.append({"path": row["path"], "name": row["name"], "rings": rings})
+        entries.append({"path": row["path"], "rings": rings})
 
     if not entries:
         print(f"  ! 跳过 {spec['id']}：没有解析到多边形")
         return None
 
-    leaf_depth = max(len(e["path"].split()) for e in entries)
-    depths = list(range(1, leaf_depth + 1))
-
     out_dir = DATA / "geo"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    def emit(geo_id, nodes):
-        raw, stats = build_geometry([{"rings": rings} for _, rings in nodes])
+    level_specs = spec["levels"]
+    level_info = []
+    level_paths = {}
+    total_bytes = 0
+    used = 0
+    for name, lspec in level_specs:
+        nodes = build_level_nodes(entries, lspec)
+        if len(nodes) < 2 and len(level_specs) > 1:
+            continue  # 只有「全国」这一个节点的层级没有意义，跳过
+        idx = used
+        used += 1
+        is_leaf = lspec == "leaf"
+        if is_leaf:
+            rings_list = [(e["path"], e["rings"]) for e in entries]
+        else:
+            rings_list = []
+            for key, ids in nodes:
+                merged = dissolve_children([entries[i]["rings"] for i in ids])
+                if merged:
+                    rings_list.append((key, merged))
+                else:  # 极端情况下退回子区域原始环
+                    for i in ids:
+                        rings_list.append((entries[i]["path"], entries[i]["rings"]))
+        geo_id = spec["id"] if is_leaf else f"{spec['id']}@L{idx}"
+        raw, stats = build_geometry([{"rings": rings} for _, rings in rings_list])
         out_path = out_dir / f"{geo_id}.bin.gz"
         with gzip.open(out_path, "wb", compresslevel=6) as fh:
             fh.write(raw)
-        return out_path, stats
-
-    levels = {}
-    total_bytes = 0
-    for depth in depths:
-        if depth < leaf_depth:
-            nodes = build_level_geometry(entries, depth)
-            if not nodes:
-                continue
-        else:
-            nodes = [(e["path"], e["rings"]) for e in entries]
-        geo_id = spec["id"] if depth == leaf_depth else f"{spec['id']}@L{depth}"
-        out_path, stats = emit(geo_id, nodes)
         total_bytes += out_path.stat().st_size
-        levels[str(depth)] = {
+
+        # 节点 -> 叶子索引（渲染取色、统计、拾取都按这个来）
+        if is_leaf:
+            # 同名多块（如台湾）会重复出现，前端按路径合并成一个节点
+            paths = [e["path"] for e in entries]
+            starts = list(range(len(paths) + 1))
+            leaves_idx = list(range(len(paths)))
+        else:
+            paths, starts, leaves_idx = [], [0], []
+            for key, ids in nodes:
+                paths.append(key)
+                leaves_idx.extend(ids)
+                starts.append(len(leaves_idx))
+
+        anchors = []
+        for node_path, rings in rings_list:
+            a = label_anchor(rings, node_path)
+            if a is None:
+                a = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            anchors.append([round(v, 5) for v in a])
+        level_paths[str(idx)] = {"paths": paths, "starts": starts,
+                                 "leaves": leaves_idx, "anchors": anchors}
+        level_info.append({
+            "index": idx,
+            "name": name,
+            "depth": len(paths[0].split()) if paths else 1,
+            "leaf": is_leaf,
             "geo": f"geo/{geo_id}.bin.gz",
-            "glyph": geo_id,
             "regions": stats["regions"],
+            "nodes": len(set(paths)),
             "points": stats["points"],
             "bytes": out_path.stat().st_size,
-            "paths": [p for p, _ in nodes],
-        }
+        })
 
-    # 用「去重后的节点路径数」作为层级规模（台湾等数据有重复块）
-    depth_counts = {d: len(set(levels[str(d)]["paths"])) for d in depths if str(d) in levels}
-    # 默认取「最高一级、且确实把地区分开」的层级（节点数 >= 5），否则用最细一级
-    default_level = next((d for d in depths if depth_counts.get(d, 0) >= 5), leaf_depth)
+    if not level_info:
+        print(f"  ! 跳过 {spec['id']}：没有可用的层级")
+        return None
 
-    level_names = {}
-    for depth in depths:
-        level_names[depth] = spec.get("level_names", {}).get(depth, f"第 {depth} 级")
+    (DATA / f"levels_{spec['id']}.json").write_text(
+        json.dumps(level_paths, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    # 默认层级：最粗、但确实把地区区分开（>=5 个节点）的那一级
+    default_level = next((lv["index"] for lv in level_info if lv["nodes"] >= 5),
+                         level_info[-1]["index"])
 
     info = {
         "id": spec["id"],
         "name": spec["name"],
         "group": spec["group"],
-        "regions": levels[str(leaf_depth)]["regions"],
-        "geo": levels[str(leaf_depth)]["geo"],
+        "regions": len(entries),
         "geoBytes": total_bytes,
-        "depths": depths,
-        "depthCounts": {str(k): v for k, v in depth_counts.items()},
         "defaultLevel": default_level,
-        "levelNames": level_names,
+        "levels": level_info,
+        "levelPathFile": f"levels_{spec['id']}.json",
         "bbox": [round(v, 5) for v in bbox],
-        "levels": {str(k): {kk: vv for kk, vv in v.items() if kk != "paths"} for k, v in levels.items()},
-        "paths": levels[str(leaf_depth)]["paths"],
+        "paths": [e["path"] for e in entries],
     }
-    # 各层级的节点路径表写入单独文件，避免 manifest 过大
-    (DATA / f"levels_{spec['id']}.json").write_text(
-        json.dumps({k: v["paths"] for k, v in levels.items()}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    info["levelPathFile"] = f"levels_{spec['id']}.json"
-    leaf_points = levels[str(leaf_depth)]["points"]
-    print(f"  {spec['id']:14s} {len(depths)} 级 / 末级 {len(entries):5d} 区 {leaf_points:8d} 点 "
+    desc = " / ".join(f"{lv['name']}={lv['nodes']}" for lv in level_info)
+    print(f"  {spec['id']:14s} 末级 {len(entries):5d} 区 {desc}  "
           f"{total_bytes/1e6:6.1f} MB  默认 L{default_level}  {time.time()-t0:5.1f}s")
     return info
 
@@ -669,7 +742,7 @@ def main() -> int:
     (DATA / "dates.json").write_text(json.dumps(dates, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     total = sum(ds["geoBytes"] for ds in datasets) + points_info.get("bytes", 0)
-    leaf_total = sum(ds["depthCounts"][str(ds["depths"][-1])] for ds in datasets)
+    leaf_total = sum(ds["regions"] for ds in datasets)
     print(f"完成：{len(datasets)} 个数据集，末级共 {leaf_total} 个区县，"
           f"数据合计 {total/1e6:.1f} MB -> {DATA}")
     return 0
