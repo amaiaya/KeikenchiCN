@@ -351,9 +351,14 @@ function buildUI() {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
   el('rng-tile-opacity').oninput = (e) => {
-    state.renderer.options.tileOpacity = Number(e.target.value) / 100;
+    // 滑块表示「透明度」：0 = 不透明，100 = 完全透明
+    state.renderer.options.tileOpacity = 1 - Number(e.target.value) / 100;
     state.needsRender = true;
   };
+  // 让初始渲染与滑动条位置保持一致
+  state.renderer.options.fillOpacity = 1 - Number(el('rng-fill').value) / 100;
+  state.renderer.options.tileOpacity = 1 - Number(el('rng-tile-opacity').value) / 100;
+
   el('chk-labels').onchange = (e) => {
     state.labels.enabled = e.target.checked;
     state.needsRender = true;
@@ -361,7 +366,8 @@ function buildUI() {
 
   // 外观
   el('rng-fill').oninput = (e) => {
-    state.renderer.options.fillOpacity = Number(e.target.value) / 100;
+    // 同上：0 = 不透明，100 = 全透明
+    state.renderer.options.fillOpacity = 1 - Number(e.target.value) / 100;
     state.needsRender = true;
   };
   const colorWrap = el('color-inputs');
@@ -486,48 +492,38 @@ function buildUI() {
 
 function renderDatasetList() {
   const list = el('dataset-list');
-  const groups = new Map();
-  for (const ds of state.model.datasets) {
-    if (!groups.has(ds.group)) groups.set(ds.group, []);
-    groups.get(ds.group).push(ds);
-  }
   list.innerHTML = '';
-  for (const [group, items] of groups) {
-    const title = document.createElement('div');
-    title.className = 'ds-group-title';
-    title.textContent = group;
-    list.appendChild(title);
-    for (const ds of items) {
-      const box = document.createElement('div');
-      box.className = 'ds-item';
-      box.innerHTML = `
-        <div class="ds-head">
-          <input type="checkbox" ${ds.visible ? 'checked' : ''}>
-          <span class="name">${ds.name}</span>
-          <span class="count">${(ds.levels.find((lv) => lv.index === ds.level) || {}).nodes ?? ds.regions} 区</span>
-        </div>
-        <div class="ds-sub">
-          <span>层级</span>
-          <select title="默认显示最细一级以外的最高层级">${ds.levels.map((lv) =>
-            `<option value="${lv.index}" ${lv.index === ds.level ? 'selected' : ''}>${lv.name} · ${lv.nodes}</option>`,
-          ).join('')}</select>
-        </div>`;
-      const chk = box.querySelector('input');
-      chk.onchange = async () => {
-        ds.visible = chk.checked;
-        if (ds.visible && !ds.display) {
-          setLoading(`读取 ${ds.name} 的边界…`);
-          await ensureLevel(ds);
-          el('loading').classList.add('hide');
-        }
-        state.needsRender = true;
-        refreshDisplayLabels();
-        updateAll();
-      };
-      const sel = box.querySelector('select');
-      sel.onchange = () => { changeLevel(ds, Number(sel.value)); };
-      list.appendChild(box);
-    }
+  for (const ds of state.model.datasets) {
+    const box = document.createElement('div');
+    box.className = 'ds-item';
+    const nodes = (ds.levels.find((lv) => lv.index === ds.level) || {}).nodes ?? ds.regions;
+    box.innerHTML = `
+      <div class="ds-head">
+        <input type="checkbox" ${ds.visible ? 'checked' : ''}>
+        <span class="name">${ds.name}</span>
+        <span class="count">${nodes} 区</span>
+      </div>
+      <div class="ds-sub">
+        <span>层级</span>
+        <select title="默认显示最细一级以外的最高层级">${ds.levels.map((lv) =>
+          `<option value="${lv.index}" ${lv.index === ds.level ? 'selected' : ''}>${lv.name} · ${lv.nodes}</option>`,
+        ).join('')}</select>
+      </div>`;
+    const chk = box.querySelector('input');
+    chk.onchange = async () => {
+      ds.visible = chk.checked;
+      if (ds.visible && !ds.display) {
+        setLoading(`读取 ${ds.name} 的边界…`);
+        await ensureLevel(ds);
+        el('loading').classList.add('hide');
+      }
+      state.needsRender = true;
+      refreshDisplayLabels();
+      updateAll();
+    };
+    const sel = box.querySelector('select');
+    sel.onchange = () => { changeLevel(ds, Number(sel.value)); };
+    list.appendChild(box);
   }
 }
 
@@ -710,14 +706,22 @@ function renderTimeline() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
+  // 横轴按真实日期间隔排布（不是等距）
+  const parse = (d) => Number(d.slice(0, 4)) * 372 + Number(d.slice(4, 6)) * 31 + Number(d.slice(6, 8));
+  const ts = series.map((s) => parse(s.date));
+  const t0 = Math.min(...ts);
+  const t1 = Math.max(...ts);
+
   const values = series.map((s) => s.world[0]);
   const min = Math.min(...values) - 20;
   const max = Math.max(...values) + 20;
   const padL = 34;
-  const padR = 8;
+  const padR = 10;
   const padT = 8;
-  const padB = 16;
-  const xOf = (i) => padL + (i / Math.max(1, series.length - 1)) * (w - padL - padR);
+  const padB = 18;
+  const xAt = (t) => (t1 > t0
+    ? padL + ((t - t0) / (t1 - t0)) * (w - padL - padR)
+    : (padL + w - padR) / 2);
   const yOf = (v) => padT + (1 - (v - min) / Math.max(1, max - min)) * (h - padT - padB);
 
   ctx.strokeStyle = '#e5e7eb';
@@ -737,7 +741,7 @@ function renderTimeline() {
   ctx.lineWidth = 2;
   ctx.beginPath();
   series.forEach((s, i) => {
-    const x = xOf(i);
+    const x = xAt(ts[i]);
     const y = yOf(s.world[0]);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
@@ -745,20 +749,28 @@ function renderTimeline() {
 
   const currentIndex = series.findIndex((s) => s.date === state.model.date);
   series.forEach((s, i) => {
-    const x = xOf(i);
+    const x = xAt(ts[i]);
     const y = yOf(s.world[0]);
     ctx.beginPath();
     ctx.arc(x, y, i === currentIndex ? 4.5 : 2.8, 0, Math.PI * 2);
     ctx.fillStyle = i === currentIndex ? '#2563eb' : '#93b4f7';
     ctx.fill();
   });
+
+  // 时间刻度：每个数据点都标日期（YYYY.MM），太挤时只标首尾
   ctx.fillStyle = '#6b7280';
-  ctx.font = '10px sans-serif';
-  if (series.length) {
-    ctx.fillText(series[0].date.slice(4, 6) + '/' + series[0].date.slice(6), padL - 4, h - 4);
-    ctx.fillText(series[series.length - 1].date.slice(4, 6) + '/' + series[series.length - 1].date.slice(6),
-      w - padR - 22, h - 4);
-  }
+  ctx.font = '9.5px sans-serif';
+  const labels = series.map((s) => `${s.date.slice(2, 4)}.${s.date.slice(4, 6)}`);
+  const widths = labels.map((t) => ctx.measureText(t).width);
+  // 从左往右贪心放置，放不下就跳过（首尾和当前选中一定显示）
+  let lastRight = -Infinity;
+  series.forEach((s, i) => {
+    const must = i === 0 || i === series.length - 1 || i === currentIndex;
+    const left = Math.max(2, xAt(ts[i]) - widths[i] / 2);
+    if (!must && left < lastRight + 5) return;
+    ctx.fillText(labels[i], left, h - 5);
+    lastRight = left + widths[i];
+  });
 
   const cur = series[currentIndex] || series[series.length - 1];
   el('level-table').innerHTML =
@@ -781,10 +793,10 @@ function renderTimeline() {
     if (!byLabel.has(d.to)) byLabel.set(d.to, []);
     byLabel.get(d.to).push(d.path);
   }
-  let html = `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px">较 ${prev.date} 新增/提升</div>`;
+  let html = `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px">较 ${prev.date} 新增/提升（共 ${deltas.length} 处）</div>`;
   for (const [label, paths] of [...byLabel.entries()].sort((a, b) => a[0] - b[0])) {
-    html += `<div style="margin-bottom:4px"><span class="legend-swatch" style="display:inline-block;vertical-align:-1px;background:${cssColor(state.palette[label])}"></span>
-      <b>${LABEL_CN[label]}</b> ${paths.length} 个：<span style="color:var(--muted)">${paths.slice(0, 5).map(escapeHtml).join('、')}${paths.length > 5 ? ' …' : ''}</span></div>`;
+    html += `<div style="margin-bottom:5px"><span class="legend-swatch" style="display:inline-block;vertical-align:-1px;background:${cssColor(state.palette[label])}"></span>
+      <b>${LABEL_CN[label]}</b> ${paths.length} 个：<span style="color:var(--muted)">${paths.sort().map(escapeHtml).join('、')}</span></div>`;
   }
   box.innerHTML = html;
 }

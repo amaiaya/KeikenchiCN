@@ -20,8 +20,8 @@ export class View {
     this.radius = 180;
     this.width = 800;
     this.height = 600;
-    this.minZoom = -1;
-    this.maxZoom = 15;
+    this.minZoom = 1.5;   // setSize 里会按视口重算：缩到「全球大致铺满」为止
+    this.maxZoom = 18;
     this._listeners = [];
     this.onChange = null;
     this.onHover = null;
@@ -52,7 +52,17 @@ export class View {
   setSize(w, h) {
     this.width = w;
     this.height = h;
+    this.updateZoomLimits();
     this.applyZoom();
+  }
+
+  /** 缩小到大约「整个地球刚好铺满视口」就不再缩；放大到街道级别 */
+  updateZoomLimits() {
+    const w = Math.max(1, this.width);
+    const h = Math.max(1, this.height);
+    // 等距/墨卡托下世界宽 360、高约 180：取能同时容纳两者的比例，再放松一点点
+    this.minZoom = Math.log2(Math.min(w / 360, h / 190)) - 0.1;
+    this.maxZoom = 18;
   }
 
   setProjection(proj) {

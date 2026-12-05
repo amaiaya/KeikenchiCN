@@ -58,7 +58,7 @@ CORE = [
          levels=[("特别行政区", "all"), ("堂区", "leaf")]),
     dict(id="taiwan", name="台湾", group="中国",
          file="border_data/taiwan/taiwan_township_boundaries_wgs.csv",
-         levels=[("特别行政区", "all"), ("省", 2), ("县市", 3), ("乡镇市区", "leaf")]),
+         levels=[("地区", "all"), ("省", 2), ("县市", 3), ("乡镇市区", "leaf")]),
     # 日本的 ext_path 深度不一致（北海道多一层振兴局、政令市多一层市），
     # 所以这里只用「都道府县 = 前两段」「市区町村 = 叶子」两级。
     dict(id="japan", name="日本", group="日本",
