@@ -23,3 +23,8 @@ web/data/
 border_data/**/*.csv
 border_data/**/*.geojson
 border_data/**/*.json
+
+# 回溯历史的中间产物（快照里含真实轨迹，绝对不入库）
+backfill_history/snapshots/
+backfill_history/cache/
+backfill_history/*.log

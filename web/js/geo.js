@@ -96,6 +96,20 @@ export async function loadGeometry(url) {
   return { version, nRegions, nRings, nPoints, regionRingStart, ringPointStart, ringParent, lon, lat };
 }
 
+/**
+ * 解码「每个点最早出现的节点下标」。KZFI：
+ *   magic(4) version(1) n(u32) 然后 n 个 u8
+ */
+export async function loadPointFirst(url) {
+  const bytes = await fetchGzip(url);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!(bytes[0] === 0x4b && bytes[1] === 0x5a && bytes[2] === 0x46 && bytes[3] === 0x49)) {
+    throw new Error(`${url} 不是合法的分节点掩码`);
+  }
+  const n = view.getUint32(5, true);
+  return new Uint8Array(bytes.buffer, bytes.byteOffset + 9, n);
+}
+
 /** 解码轨迹点，返回 { count, lon: Float32Array, lat: Float32Array } */
 export async function loadPoints(url) {
   const bytes = await fetchGzip(url);

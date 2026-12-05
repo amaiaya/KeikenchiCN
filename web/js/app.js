@@ -5,7 +5,7 @@ import { MapRenderer } from './renderer.js';
 import { View, LabelLayer } from './view.js';
 import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js';
 import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js';
-import { loadPoints } from './geo.js';
+import { loadPoints, loadPointFirst } from './geo.js';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -113,7 +113,14 @@ async function boot() {
   setLoading('读取轨迹点…');
   const points = await loadPoints('data/points.bin.gz');
   state.points = points;
-  renderer.setPoints(points);
+  let pointFirst = null;
+  try {
+    pointFirst = await loadPointFirst('data/points_first.bin.gz');
+  } catch {
+    pointFirst = null;   // 没有掩码时按全量显示
+  }
+  state.pointFirst = pointFirst;
+  renderer.setPoints(points, pointFirst);
 
   renderer.setDatasets(state.model.datasets);
   renderer.setPalette(state.palette);
@@ -713,6 +720,7 @@ function gotoDate(index) {
   const dates = state.model.availableDates;
   const i = Math.max(0, Math.min(dates.length - 1, index));
   state.model.date = dates[i];
+  state.renderer.setPointNode(i);
   state.model.recompute();
   for (const ds of state.model.datasets) {
     if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
@@ -790,7 +798,8 @@ function renderDateTicks() {
   box.innerHTML = '';
   dates.forEach((date, i) => {
     const tick = document.createElement('button');
-    tick.className = 'tick' + (i === cur ? ' on' : '');
+    const dense = dates.length > 24;
+    tick.className = 'tick' + (dense ? ' dense' : '') + (i === cur ? ' on' : '');
     tick.title = date;
     tick.style.left = dates.length > 1 ? `${(i / (dates.length - 1)) * 100}%` : '50%';
     tick.onclick = (e) => { e.preventDefault(); gotoDate(i); };

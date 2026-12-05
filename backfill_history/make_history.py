@@ -1,0 +1,105 @@
+"""根据每个节点的点数统计，生成历史 CSV 与标签 JSON。
+
+标签规则：
+  1. 以 20260614 的标签为基准，只保留「该节点确实有轨迹点」的区域；
+  2. resolve_full_names.py 里硬编码的补充标签（比现存快照更古老）+ 手动改过的历史标签，
+     在所有节点里都保留，不减少也不降级；
+  3. 有轨迹点但没显式标签的区域记为「通過」。
+"""
+import csv
+import json
+import re
+import sys
+from collections import Counter, OrderedDict
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import nodes  # noqa: E402
+
+CACHE = HERE / "cache"
+LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
+LABEL_KEY = ["lived", "stayed", "visited", "alighted", "passed"]
+BASE_LABEL_JSON = ROOT / "add_labels" / "add_label_list_fullname_20260614.json"
+RESOLVE = ROOT / "add_labels" / "resolve_full_names.py"
+
+# 这些是「比现存快照更古老」的手工标签，所有历史节点都必须保留
+FORCED_EXTRA = []
+
+
+def forced_labels():
+    """从 resolve_full_names.py 里抽出手工追加的标签。"""
+    src = RESOLVE.read_text(encoding="utf-8")
+    out = OrderedDict((k, []) for k in LABEL_KEY)
+    for key in LABEL_KEY:
+        for m in re.finditer(rf"resolved\['{key}'\]\s*\+=\s*\[(.*?)\]", src, re.S):
+            for item in re.findall(r"'([^']+)'", m.group(1)):
+                out[key].append(item)
+    return out
+
+
+def main():
+    region_paths = (CACHE / "leaf_paths.txt").read_text(encoding="utf-8").splitlines()
+    base = json.loads(BASE_LABEL_JSON.read_text(encoding="utf-8"))
+    forced = forced_labels()
+    print("强制保留：", {k: len(v) for k, v in forced.items()})
+
+    # 每个区域 -> 标签文案（显式标签优先）
+    explicit = {}
+    for key, cn in zip(LABEL_KEY, LABEL_CN):
+        for path in base.get(key, []):
+            explicit.setdefault(path, cn)
+    for key, cn in zip(LABEL_KEY, LABEL_CN):
+        for path in forced.get(key, []):
+            explicit.setdefault(path, cn)
+
+    for date, _path in nodes.BACKFILL:
+        counts_full = np.load(CACHE / f"counts_{date}.npy")
+        has_point = counts_full > 0
+
+        index_of = {p: i for i, p in enumerate(region_paths)}
+        labels = OrderedDict((k, []) for k in LABEL_KEY)
+        # 基准标签：20260614 有、且这个节点确实有轨迹点
+        for key in LABEL_KEY:
+            for path in base.get(key, []):
+                i = index_of.get(path)
+                if i is not None and has_point[i]:
+                    labels[key].append(path)
+        # 手工追加的历史标签：所有节点都保留
+        for key in LABEL_KEY:
+            for path in forced.get(key, []):
+                if path not in labels[key]:
+                    labels[key].append(path)
+
+        label_of = {}
+        for key, cn in zip(LABEL_KEY, LABEL_CN):
+            for path in labels[key]:
+                label_of.setdefault(path, cn)
+
+        rows = []
+        for i, path in enumerate(region_paths):
+            if not has_point[i]:
+                continue
+            rows.append((path, int(counts_full[i]), label_of.get(path, "通過")))
+        rows.sort(key=lambda r: r[0])
+
+        out_csv = ROOT / "history" / f"经过县区名_base-WGS_path-WGS_{date}.csv"
+        with out_csv.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["name", "count", "label"])
+            for path, cnt, lab in rows:
+                # 与已有 CSV 保持一致：点数是 1/10 抽样统计
+                w.writerow([path, max(1, round(cnt / 10)), lab])
+
+        out_json = ROOT / "add_labels" / f"add_label_list_fullname_{date}.json"
+        out_json.write_text(json.dumps(labels, ensure_ascii=False, indent=4), encoding="utf-8")
+
+        dist = Counter(r[2] for r in rows)
+        print(f"  {date}: {len(rows)} 个区域  {dict(dist)}")
+
+
+if __name__ == "__main__":
+    main()

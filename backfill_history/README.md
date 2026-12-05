@@ -1,0 +1,58 @@
+# 历史回溯
+
+把网页时间轴上 20260614 之前的空白补上：从共享目录里的 FWSS 快照回溯出更早的时间节点，
+生成每个节点的「经过区县 CSV」和「标签 JSON」，并给网页提供「某个点最早出现在哪一期」的掩码，
+让切换节点时轨迹点也跟着回退。
+
+数据来源是本机 AList（OpenList）上挂的坚果云共享目录 `坚果云/Fog of World/Databases`，
+以 **Primary.fwdb** 和 **land-sea.fwdb** 为准（`ALL.fwdb` 不是全量库，忽略）。
+
+## 目录
+
+```
+backfill_history/
+├── cloud.py           # guest 只读访问 OpenList：列目录 / 下载
+├── fwss_cells.py      # .fwss -> 网格坐标 (gx, gy) 集合
+├── nodes.py           # 时间节点表（日期 + 选用的快照）
+├── points_io.py       # 读取 web/data/points.bin.gz（KZPT）
+├── assign_regions.py  # 每个轨迹点属于哪个最细一级行政区（一次性，约 4 分钟）
+├── build_nodes.py     # 逐节点统计区域点数 + 每个点最早出现的节点
+├── make_history.py    # 生成 history/*.csv 与 add_labels/*_YYYYMMDD.json
+├── snapshots/         # 下载的 .fwss 和解出来的格点（不入库，含真实轨迹）
+└── cache/             # 中间结果（不入库）
+```
+
+## 节点怎么选
+
+按快照文件的时间戳排序，间隔超过 2 天就切成新的一段，每段取**最后保存的那个文件**作为节点；
+同一时刻附近同时有 `Snapshot-` 和 `VicSS-` 时取时间更晚的（VicSS 是回家修正后重新保存的版本）。
+20260614 及其之后的节点已经存在，不再重复生成。
+
+## 流程
+
+```bash
+python3 backfill_history/assign_regions.py   # 1. 点 -> 行政区（一次性，结果缓存在 cache/）
+python3 backfill_history/build_nodes.py      # 2. 下载快照、逐节点统计、算 firstSeen
+python3 backfill_history/make_history.py     # 3. 生成历史 CSV 与标签 JSON
+python3 web/build_data.py --skip-points      # 4. 重建网页数据（含 points_first 掩码）
+```
+
+## 标签规则
+
+1. 以 `add_label_list_fullname_20260614.json` 为基准，只保留**该节点确实有轨迹点**的区域；
+2. `add_labels/resolve_full_names.py` 里手工追加的标签比现存快照更古老，**所有节点都保留**，
+   不减少也不降级；
+3. 有点但没有显式标签的区域记为「通過」。
+
+降级（宿泊→訪問 这类）没法从快照推断，需要手动改：在网页里切到对应节点、改标签并保存，
+保存会同时重写该日期的历史 CSV。
+
+## 轨迹点
+
+`web/data/points_first.bin.gz`（KZFI 格式）给每个轨迹点一个 u8 —— 它最早出现在第几个节点。
+前端把它作为顶点属性，切节点时只改一个 uniform，不用重新上传缓冲。
+
+## 隐私
+
+`snapshots/`、`cache/` 里是**真实轨迹**（.fwss 原文件、格点、每点的区域归属），已在 `.gitignore` 里排除，
+任何情况下都不要提交。

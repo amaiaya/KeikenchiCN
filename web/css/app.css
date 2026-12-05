@@ -394,6 +394,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 }
 .date-ticks .tick:hover { background: #2563eb; transform: translate(-50%, -50%) scale(1.35); }
 .date-ticks .tick.on { background: #ffffff; box-shadow: 0 0 0 1.5px #1d4ed8; transform: translate(-50%, -50%) scale(1.4); }
+/* 节点很多时用更小更淡的点，避免挤成一条链 */
+.date-ticks .tick.dense {
+  width: 3px; height: 3px; border-width: 0;
+  background: rgba(15, 23, 42, 0.28); box-shadow: none;
+}
+.date-ticks .tick.dense:hover { background: #2563eb; }
+.date-ticks .tick.dense.on { background: #1d4ed8; transform: translate(-50%, -50%) scale(1.6); }
 
 #levelchart { display: block; }
 

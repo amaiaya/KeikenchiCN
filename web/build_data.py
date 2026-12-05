@@ -616,6 +616,38 @@ def pack_points(csv_path: Path) -> dict:
     return {"count": len(xs), "bytes": out_path.stat().st_size}
 
 
+def pack_point_first(dates: list[str]) -> dict | None:
+    """把「每个点最早出现在哪个时间节点」写成 u8 掩码，前端据此按节点过滤轨迹点。
+
+    数据由 backfill_history/build_nodes.py 产出（按节点顺序，与 dates 排序一致）。
+    """
+    src = PROJECT / "backfill_history" / "cache" / "first_seen.npy"
+    if not src.exists():
+        print("  ! 没有 backfill_history/cache/first_seen.npy，跳过轨迹点分节点掩码")
+        return None
+    import numpy as np
+    first = np.load(src)
+    meta = DATA / "points_meta.json"
+    if meta.exists():
+        n_expected = json.loads(meta.read_text(encoding="utf-8")).get("count")
+        if n_expected and int(n_expected) != len(first):
+            print(f"  ! 掩码长度 {len(first)} 与轨迹点数 {n_expected} 不一致，跳过")
+            return None
+    top = int(first.max()) if len(first) else 0
+    if top >= len(dates):
+        print(f"  ! 掩码里的节点下标 {top} 超出节点数 {len(dates)}，跳过")
+        return None
+    if len(dates) > 255:
+        print("  ! 节点超过 255 个，无法用 u8 编码，跳过")
+        return None
+    raw = b"KZFI" + bytes([1]) + struct.pack("<I", len(first)) + first.astype(np.uint8).tobytes()
+    out_path = DATA / "points_first.bin.gz"
+    with gzip.open(out_path, "wb", compresslevel=6) as fh:
+        fh.write(raw)
+    print(f"  points_first {len(first):8d} 个  {out_path.stat().st_size/1e6:6.1f} MB")
+    return {"bytes": out_path.stat().st_size}
+
+
 # ---------------------------------------------------------------------------
 # 历史日期标签与等级
 # ---------------------------------------------------------------------------
@@ -848,6 +880,9 @@ def main() -> int:
 
     print("[3/4] 汇总历史日期标签 ...")
     dates = build_dates(datasets, all_paths)
+
+    print("[4/4] 轨迹点分节点掩码 ...")
+    pack_point_first(sorted(dates))
 
     print("[4/4] 核对世界等级历史 ...")
     diffs = sync_total_level(dates, write=args.sync_levels)

@@ -79,10 +79,18 @@ void main() {
 const POINT_VS = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 aLonLat;
+in float aFirst;          // 这个点最早出现在哪个时间节点
 uniform float uSize;
+uniform float uNode;      // 当前选中的节点下标
 out float vFacing;
 ${GLSL_PROJECT}
 void main() {
+  if (aFirst > uNode + 0.5) {   // 当时还没走过这里
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vFacing = 0.0;
+    return;
+  }
   float facing;
   vec4 p = projectPoint(aLonLat, facing);
   gl_Position = p;
@@ -368,8 +376,14 @@ export class MapRenderer {
     }
   }
 
-  setPoints(points) {
+  /** 选择时间节点：只画「该节点之前就出现过」的点 */
+  setPointNode(index) {
+    this.pointNode = index;
+  }
+
+  setPoints(points, firstSeen = null) {
     this.points = points;
+    this.firstSeen = firstSeen;
     const gl = this.gl;
     if (this.pointsBuffer) gl.deleteBuffer(this.pointsBuffer);
     // 全部轨迹点一次性上传，不做任何抽稀
@@ -401,6 +415,23 @@ export class MapRenderer {
       if (this[key]) { gl.deleteVertexArray(this[key]); this[key] = null; }
     }
     this.pointsLat = points.lat;
+
+    // 每个点「最早出现于哪个节点」的掩码：拖动时用粗副本，也要带上同样的标记
+    const stride2 = 12;
+    const first8 = firstSeen ? new Uint8Array(Math.ceil(points.count / stride2)) : null;
+    if (firstSeen) {
+      let q = 0;
+      for (let i = 0; i < points.count; i += stride2) first8[q++] = firstSeen[i];
+    }
+    if (this.firstBuffer) gl.deleteBuffer(this.firstBuffer);
+    this.firstBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.firstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, firstSeen || new Uint8Array(points.count), gl.STATIC_DRAW);
+    if (this.coarseFirstBuffer) gl.deleteBuffer(this.coarseFirstBuffer);
+    this.coarseFirstBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.coarseFirstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, first8 || new Uint8Array(this.coarseCount || 0), gl.STATIC_DRAW);
+    this.hasFirst = !!firstSeen;
   }
 
   resize(width, height, dpr) {
@@ -894,14 +925,22 @@ export class MapRenderer {
       const coarse = !!this.options.lowDetail && this.coarseCount;
       const vaoKey = coarse ? 'pointVaoCoarse' : 'pointVao';
       const buf = coarse ? this.coarseBuffer : this.pointsBuffer;
-      if (!this[vaoKey]) {
-        this[vaoKey] = gl.createVertexArray();
-        gl.bindVertexArray(this[vaoKey]);
+      const key = vaoKey + (this.hasFirst ? '_f' : '');
+      if (!this[key]) {
+        this[key] = gl.createVertexArray();
+        gl.bindVertexArray(this[key]);
         gl.bindBuffer(gl.ARRAY_BUFFER, buf);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        if (this.hasFirst) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, coarse ? this.coarseFirstBuffer : this.firstBuffer);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 1, gl.UNSIGNED_BYTE, false, 0, 0);
+        }
         gl.bindVertexArray(null);
       }
+      if (vaoKey === 'pointVao') this.pointVao = this[key];
+      else this.pointVaoCoarse = this[key];
       let start = 0;
       let count = coarse ? this.coarseCount : this.pointCount;
       // 全量缓冲按纬度排过序：只画视野纬度区间内的那一段
@@ -912,7 +951,8 @@ export class MapRenderer {
           count = lowerBound(this.pointsLat, range[1]) - start;
         }
       }
-      gl.bindVertexArray(this[vaoKey]);
+      gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 9999);
+      gl.bindVertexArray(this[key]);
       if (count > 0) gl.drawArrays(gl.POINTS, start, count);
       gl.bindVertexArray(null);
     }
