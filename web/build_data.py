@@ -69,7 +69,7 @@ CORE = [
          levels=[("国家", "all"), ("道", 2), ("市郡", "leaf")]),
     dict(id="southkorea", name="韩国", group="朝鲜半岛",
          file="border_data/south_korea/sk_boundaries_wgs.csv",
-         levels=[("国家", "all"), ("市郡区", "leaf")]),
+         levels=[("国家", "all"), ("广域地方自治团体", 2), ("基础地方自治团体", "leaf")]),
 ]
 
 EXTRA = [
