@@ -83,11 +83,13 @@
         <div class="body">
           <div class="row"><label>填色透明度</label><input type="range" id="rng-fill" min="0" max="100" value="8" class="grow"></div>
           <div class="row" id="color-inputs"></div>
+          <div class="row"><label>未踏透明度</label><input type="range" id="rng-none-alpha" min="0" max="100" value="0" class="grow"></div>
           <div class="row"><label>边框</label><input type="color" id="inp-border-color" value="#26262b">
             <input type="range" id="rng-border-width" min="0" max="40" value="9" class="grow"></div>
           <div class="row"><label>轨迹点</label><input type="color" id="inp-point-color" value="#db2b1f">
             <input type="range" id="rng-point-size" min="5" max="80" value="16" class="grow"></div>
           <div class="row"><label><input type="checkbox" id="chk-points" checked> 显示轨迹点</label></div>
+          <button class="btn" id="btn-reset-style" style="width:100%;margin-top:2px">恢复默认外观</button>
         </div>
       </section>
 

@@ -340,64 +340,13 @@ function buildUI() {
   el('chk-attrib').onchange = (e) => {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
-  // 恢复上次的填色透明度，并让初始渲染与滑动条位置一致
-  try {
-    const savedFill = localStorage.getItem('keikenchi.fillOpacity');
-    if (savedFill !== null && Number.isFinite(Number(savedFill))) el('rng-fill').value = savedFill;
-  } catch { /* 忽略 */ }
-  state.renderer.options.fillOpacity = 1 - Number(el('rng-fill').value) / 100;
-
   el('chk-labels').onchange = (e) => {
     state.labels.enabled = e.target.checked;
     state.needsRender = true;
   };
 
   // 外观
-  el('rng-fill').oninput = (e) => {
-    // 0 = 不透明，100 = 全透明
-    const v = Number(e.target.value);
-    state.renderer.options.fillOpacity = 1 - v / 100;
-    state.needsRender = true;
-    try { localStorage.setItem('keikenchi.fillOpacity', String(v)); } catch { /* 忽略 */ }
-  };
-  const colorWrap = el('color-inputs');
-  colorWrap.innerHTML = '';
-  LABEL_CN.forEach((name, i) => {
-    const input = document.createElement('input');
-    input.type = 'color';
-    input.value = rgbToHex(state.palette[i]);
-    input.title = name;
-    input.oninput = () => {
-      state.palette[i] = hexToRgb(input.value);
-      state.renderer.setPalette(state.palette);
-      state.needsRender = true;
-      renderLegend();
-      if (state.selected) openEditor(state.selected);
-    };
-    colorWrap.appendChild(input);
-  });
-  el('inp-border-color').oninput = (e) => {
-    const c = hexToRgb(e.target.value);
-    state.renderer.options.borderColor = [c[0], c[1], c[2], 0.75];
-    state.needsRender = true;
-  };
-  el('rng-border-width').oninput = (e) => {
-    state.renderer.options.borderWidth = Number(e.target.value) / 10;
-    state.needsRender = true;
-  };
-  el('inp-point-color').oninput = (e) => {
-    const c = hexToRgb(e.target.value);
-    state.renderer.options.pointColor = [c[0], c[1], c[2], 0.85];
-    state.needsRender = true;
-  };
-  el('rng-point-size').oninput = (e) => {
-    state.renderer.options.pointSize = Number(e.target.value) / 10;
-    state.needsRender = true;
-  };
-  el('chk-points').onchange = (e) => {
-    state.renderer.options.showPoints = e.target.checked;
-    state.needsRender = true;
-  };
+  bindAppearance();
 
   // 时间轴
   const slider = el('rng-date');
@@ -511,6 +460,125 @@ function renderDatasetList() {
 }
 
 const BASEMAP_KEY = 'keikenchi.basemap';
+
+const APPEARANCE_KEY = 'keikenchi.appearance';
+
+const DEFAULT_APPEARANCE = {
+  colors: ['#e84c3d', '#d58337', '#f3c218', '#30cc70', '#3598db', '#ffffff'],
+  fillOpacity: 8,      // 滑块值：0 不透明 → 100 全透明
+  noneAlpha: 0,        // 未踏额外透明度：0 不透明 → 100 完全不填色
+  borderColor: '#26262b',
+  borderWidth: 9,      // 0.8 px
+  pointColor: '#db2b1f',
+  pointSize: 16,       // 1.6 px
+  showPoints: true,
+};
+
+function loadAppearance() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') || {};
+  } catch { saved = {}; }
+  const out = { ...DEFAULT_APPEARANCE };
+  for (const key of Object.keys(DEFAULT_APPEARANCE)) {
+    if (saved[key] !== undefined) out[key] = saved[key];
+  }
+  if (!Array.isArray(out.colors) || out.colors.length !== 6) out.colors = [...DEFAULT_APPEARANCE.colors];
+  return out;
+}
+
+function saveAppearance() {
+  try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(state.appearance)); } catch { /* 忽略 */ }
+}
+
+/** 把 state.appearance 应用到渲染器与控件上 */
+function applyAppearance() {
+  const ap = state.appearance;
+  state.palette = ap.colors.map((hex) => hexToRgb(hex));
+  // 未踏的透明度：0 → 不透明白，100 → 完全不填色
+  state.palette[5][3] = 1 - ap.noneAlpha / 100;
+  state.colorInputs?.forEach((input, i) => { input.value = ap.colors[i]; });
+  const border = hexToRgb(ap.borderColor);
+  state.renderer.options.borderColor = [border[0], border[1], border[2], 0.75];
+  state.renderer.options.borderWidth = ap.borderWidth / 10;
+  const point = hexToRgb(ap.pointColor);
+  state.renderer.options.pointColor = [point[0], point[1], point[2], 0.85];
+  state.renderer.options.pointSize = ap.pointSize / 10;
+  state.renderer.options.showPoints = ap.showPoints;
+  state.renderer.options.fillOpacity = 1 - ap.fillOpacity / 100;
+
+  const set = (id, v) => { const node = el(id); if (node) node.value = v; };
+  set('rng-fill', ap.fillOpacity);
+  set('rng-none-alpha', ap.noneAlpha);
+  set('inp-border-color', ap.borderColor);
+  set('rng-border-width', ap.borderWidth);
+  set('inp-point-color', ap.pointColor);
+  set('rng-point-size', ap.pointSize);
+  const chk = el('chk-points');
+  if (chk) chk.checked = ap.showPoints;
+
+  state.renderer.setPalette(state.palette);
+  state.needsRender = true;
+  renderLegend();
+  if (state.selected) openEditor(state.selected);
+}
+
+function bindAppearance() {
+  state.appearance = loadAppearance();
+
+  const colorWrap = el('color-inputs');
+  colorWrap.innerHTML = '';
+  state.colorInputs = [];
+  [...LABEL_CN, '未踏'].forEach((name, i) => {
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.title = name;
+    input.oninput = () => {
+      state.appearance.colors[i] = input.value;
+      saveAppearance();
+      applyAppearance();
+    };
+    state.colorInputs.push(input);
+    colorWrap.appendChild(input);
+  });
+
+  const bindRange = (id, key, onChange) => {
+    el(id).oninput = (e) => {
+      state.appearance[key] = Number(e.target.value);
+      saveAppearance();
+      (onChange || applyAppearance)();
+    };
+  };
+  bindRange('rng-fill', 'fillOpacity');
+  bindRange('rng-none-alpha', 'noneAlpha');
+  bindRange('rng-border-width', 'borderWidth');
+  bindRange('rng-point-size', 'pointSize');
+
+  el('inp-border-color').oninput = (e) => {
+    state.appearance.borderColor = e.target.value;
+    saveAppearance();
+    applyAppearance();
+  };
+  el('inp-point-color').oninput = (e) => {
+    state.appearance.pointColor = e.target.value;
+    saveAppearance();
+    applyAppearance();
+  };
+  el('chk-points').onchange = (e) => {
+    state.appearance.showPoints = e.target.checked;
+    saveAppearance();
+    applyAppearance();
+  };
+
+  el('btn-reset-style').onclick = () => {
+    state.appearance = { ...DEFAULT_APPEARANCE, colors: [...DEFAULT_APPEARANCE.colors] };
+    saveAppearance();
+    applyAppearance();
+    toast('外观已恢复默认');
+  };
+
+  applyAppearance();
+}
 
 function setBasemap(key, remember = true) {
   const cfg = BASEMAPS[key] || BASEMAPS[''];
