@@ -43,14 +43,28 @@ def repair(dated) -> int:
     for date, path in dated[1:]:
         cur = load(path)
         missing = {n: prev[n] for n in prev if n not in cur}
+        # 降级也一起修：后一期的标签至少要和前一期一样高
+        for n, (label, count) in prev.items():
+            if n in cur and PRIORITY[cur[n][0]] < PRIORITY[label]:
+                cur[n] = (label, count)
+                missing[n] = (label, count)
         if missing:
             rows = []
             with path.open(encoding="utf-8") as fh:
                 reader = csv.DictReader(fh)
                 fieldnames = reader.fieldnames or ["name", "count", "label"]
                 rows = list(reader)
+            existing_names = {r["name"] for r in rows}
             for name, (label, count) in missing.items():
-                rows.append({"name": name, "count": max(1, count), "label": label})
+                if name in existing_names:
+                    for r in rows:
+                        if r["name"] == name:
+                            r["label"] = label
+                            if int(float(r.get("count") or 0)) <= 0:
+                                r["count"] = max(1, count)
+                            break
+                else:
+                    rows.append({"name": name, "count": max(1, count), "label": label})
             rows.sort(key=lambda r: r["name"])
             with path.open("w", encoding="utf-8", newline="") as fh:
                 w = csv.DictWriter(fh, fieldnames=fieldnames, lineterminator="\n")
