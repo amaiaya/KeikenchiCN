@@ -82,10 +82,14 @@ in vec2 aLonLat;
 in float aFirst;          // 这个点最早出现在哪个时间节点
 uniform float uSize;
 uniform float uNode;      // 当前选中的节点下标
+uniform float uDiff;      // 1 = 只看「较上一节点新增」的点
 out float vFacing;
 ${GLSL_PROJECT}
 void main() {
-  if (aFirst > uNode + 0.5) {   // 当时还没走过这里
+  bool keep = uDiff > 0.5
+    ? abs(aFirst - uNode) < 0.5      // 差异模式：只画这一期新增的
+    : aFirst <= uNode + 0.5;         // 普通模式：这一期及以前出现的
+  if (!keep) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
     vFacing = 0.0;
@@ -379,6 +383,12 @@ export class MapRenderer {
   /** 选择时间节点：只画「该节点之前就出现过」的点 */
   setPointNode(index) {
     this.pointNode = index;
+  }
+
+  /** 差异模式：只画当前节点相对上一节点新增的轨迹点 */
+  setPointDiff(on) {
+    this.pointDiff = !!on;
+    this.needsRender = true;
   }
 
   setPoints(points, firstSeen = null) {
@@ -952,6 +962,9 @@ export class MapRenderer {
         }
       }
       gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 9999);
+      gl.uniform1f(pp.uniforms.uDiff, this.pointDiff ? 1 : 0);
+      gl.uniform4fv(pp.uniforms.uColor,
+        this.pointDiff ? (this.options.diffColor || [0.05, 0.85, 0.75, 0.95]) : this.options.pointColor);
       gl.bindVertexArray(this[key]);
       if (count > 0) gl.drawArrays(gl.POINTS, start, count);
       gl.bindVertexArray(null);

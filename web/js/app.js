@@ -492,6 +492,8 @@ const DEFAULT_APPEARANCE = {
   pointColor: '#db2b1f',
   pointSize: 16,       // 1.6 px
   showPoints: true,
+  diffColor: '#0dd9c0',   // 差异模式下「本期新增」点的颜色
+  showDiff: false,
 };
 
 function loadAppearance() {
@@ -525,6 +527,9 @@ function applyAppearance() {
   state.renderer.options.pointColor = [point[0], point[1], point[2], 0.85];
   state.renderer.options.pointSize = ap.pointSize / 10;
   state.renderer.options.showPoints = ap.showPoints;
+  const diff = hexToRgb(ap.diffColor);
+  state.renderer.options.diffColor = [diff[0], diff[1], diff[2], 0.95];
+  state.renderer.setPointDiff(ap.showDiff);
   state.renderer.options.fillOpacity = 1 - ap.fillOpacity / 100;
 
   const set = (id, v) => { const node = el(id); if (node) node.value = v; };
@@ -533,9 +538,12 @@ function applyAppearance() {
   set('inp-border-color', ap.borderColor);
   set('rng-border-width', ap.borderWidth);
   set('inp-point-color', ap.pointColor);
+  set('inp-diff-color', ap.diffColor);
   set('rng-point-size', ap.pointSize);
   const chk = el('chk-points');
   if (chk) chk.checked = ap.showPoints;
+  const chkDiff = el('chk-point-diff');
+  if (chkDiff) chkDiff.checked = ap.showDiff;
 
   state.renderer.setPalette(state.palette);
   state.needsRender = true;
@@ -586,6 +594,16 @@ function bindAppearance() {
   };
   el('chk-points').onchange = (e) => {
     state.appearance.showPoints = e.target.checked;
+    saveAppearance();
+    applyAppearance();
+  };
+  el('inp-diff-color').oninput = (e) => {
+    state.appearance.diffColor = e.target.value;
+    saveAppearance();
+    applyAppearance();
+  };
+  el('chk-point-diff').onchange = (e) => {
+    state.appearance.showDiff = e.target.checked;
     saveAppearance();
     applyAppearance();
   };
@@ -740,7 +758,9 @@ function updateAll() {
   const levels = model.computeLevels();
   el('world-level').textContent = levels.world[0].toLocaleString();
   el('date-label').textContent = model.date;
-  el('rng-date').value = String(model.availableDates.indexOf(model.date));
+  const nodeIndex = model.availableDates.indexOf(model.date);
+  el('rng-date').value = String(nodeIndex);
+  if (nodeIndex >= 0) state.renderer.setPointNode(nodeIndex);
   el('subtitle').textContent =
     `快照 ${state.manifest.points?.date || ''} · ${model.datasets.reduce((s, d) => s + d.regions, 0)} 个区县 · ${model.date}`;
   renderLegend();
@@ -1103,6 +1123,7 @@ async function applyHash(view) {
   const d = params.get('d');
   if (d && state.model.availableDates.includes(d)) {
     state.model.date = d;
+    state.renderer.setPointNode(state.model.availableDates.indexOf(d));
     state.model.recompute();
     for (const ds of state.model.datasets) {
       if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
