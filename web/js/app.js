@@ -125,6 +125,7 @@ async function boot() {
   renderer.setDatasets(state.model.datasets);
   renderer.setPalette(state.palette);
   refreshLabels();
+  refreshRegionHighlight();
 
   buildBasemapAttrib();  // 默认无底图
   await applyHash(view) || view.fitToData(state.model.datasets.filter((d) => d.visible));
@@ -492,9 +493,13 @@ const DEFAULT_APPEARANCE = {
   pointColor: '#db2b1f',
   pointSize: 16,       // 1.6 px
   showPoints: true,
-  diffColor: '#0dd9c0',   // 「本期新增」点的颜色
+  diffColor: '#0dd9c0',   // 本节点新增轨迹点的颜色
   diffSize: 28,           // 2.8 px
   showDiff: false,
+  showRegionHighlight: false,   // 高亮本节点新增/升级的行政区边界
+  newRegionColor: '#f97316',    // 新增：橙
+  upgradeRegionColor: '#9333ea',// 升级：紫
+
 };
 
 function loadAppearance() {
@@ -528,10 +533,14 @@ function applyAppearance() {
   state.renderer.options.pointColor = [point[0], point[1], point[2], 0.85];
   state.renderer.options.pointSize = ap.pointSize / 10;
   state.renderer.options.showPoints = ap.showPoints;
+  if (state.model && state.renderer && !regionHighlightCodes_cached.size) refreshRegionHighlight();
   const diff = hexToRgb(ap.diffColor);
   state.renderer.options.diffColor = [diff[0], diff[1], diff[2], 0.95];
   state.renderer.options.diffSize = ap.diffSize / 10;
   state.renderer.setPointDiff(ap.showDiff);
+  state.renderer.options.newRegionColor = hexToRgb4(ap.newRegionColor);
+  state.renderer.options.upgradeRegionColor = hexToRgb4(ap.upgradeRegionColor);
+  state.renderer.options.highlightRegions = ap.showRegionHighlight;
   state.renderer.options.fillOpacity = 1 - ap.fillOpacity / 100;
 
   const set = (id, v) => { const node = el(id); if (node) node.value = v; };
@@ -547,6 +556,10 @@ function applyAppearance() {
   if (chk) chk.checked = ap.showPoints;
   const chkDiff = el('chk-point-diff');
   if (chkDiff) chkDiff.checked = ap.showDiff;
+  const chkRegion = el('chk-region-highlight');
+  if (chkRegion) chkRegion.checked = ap.showRegionHighlight;
+  set('inp-new-region-color', ap.newRegionColor);
+  set('inp-upgrade-region-color', ap.upgradeRegionColor);
 
   state.renderer.setPalette(state.palette);
   state.needsRender = true;
@@ -610,6 +623,24 @@ function bindAppearance() {
     state.appearance.showDiff = e.target.checked;
     saveAppearance();
     applyAppearance();
+  };
+  el('chk-region-highlight').onchange = (e) => {
+    state.appearance.showRegionHighlight = e.target.checked;
+    saveAppearance();
+    refreshRegionHighlight();
+    applyAppearance();
+  };
+  el('inp-new-region-color').oninput = (e) => {
+    state.appearance.newRegionColor = e.target.value;
+    saveAppearance();
+    applyAppearance();
+    state.renderer.needsRender = true;
+  };
+  el('inp-upgrade-region-color').oninput = (e) => {
+    state.appearance.upgradeRegionColor = e.target.value;
+    saveAppearance();
+    applyAppearance();
+    state.renderer.needsRender = true;
   };
 
   el('btn-reset-style').onclick = () => {
@@ -747,6 +778,42 @@ async function doSave(mode) {
 // ---------------------------------------------------------------------------
 // 其它 UI 刷新
 // ---------------------------------------------------------------------------
+/**
+ * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
+ * 直接复用模型里已经算好的有效标签，不重算任何东西。
+ */
+function regionHighlightCodes() {
+  const dates = state.model.availableDates;
+  const idx = dates.indexOf(state.model.date);
+  const map = new Map();
+  if (idx <= 0) return map;
+  const prev = state.model.ensureEffective(dates[idx - 1]);
+  const cur = state.model.ensureEffective(state.model.date);
+  for (const ds of state.renderer.datasets) {
+    const A = prev.get(ds.id);
+    const B = cur.get(ds.id);
+    if (!A || !B) continue;
+    for (let i = 0; i < ds.regions; i++) {
+      if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === 5 ? 1 : 2);
+    }
+  }
+  return map;
+}
+
+function applyRegionHighlight() {
+  if (!state.renderer) return;
+  const on = state.appearance.showRegionHighlight;
+  state.renderer.options.highlightRegions = on;
+  state.renderer.setHighlight(on ? (gid) => regionHighlightCodes_cached.get(gid) || 0 : null);
+}
+
+let regionHighlightCodes_cached = new Map();
+
+function refreshRegionHighlight() {
+  regionHighlightCodes_cached = regionHighlightCodes();
+  applyRegionHighlight();
+}
+
 function gotoDate(index) {
   const dates = state.model.availableDates;
   const i = Math.max(0, Math.min(dates.length - 1, index));
@@ -768,6 +835,7 @@ function stepDate(delta) {
 
 function updateAll() {
   const model = state.model;
+  refreshRegionHighlight();
   const levels = model.computeLevels();
   el('world-level').textContent = levels.world[0].toLocaleString();
   el('date-label').textContent = model.date;
@@ -1006,7 +1074,7 @@ function renderTimeline() {
     if (!byLabel.has(d.to)) byLabel.set(d.to, []);
     byLabel.get(d.to).push(d.path);
   }
-  let html = `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px">较 ${prev.date} 新增/提升（共 ${deltas.length} 处）</div>`;
+  let html = `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px">较 ${prev.date} 新增/升级（共 ${deltas.length} 处）</div>`;
   for (const [label, paths] of [...byLabel.entries()].sort((a, b) => a[0] - b[0])) {
     html += `<div style="margin-bottom:5px"><span class="legend-swatch" style="display:inline-block;vertical-align:-1px;background:${cssColor(state.palette[label])}"></span>
       <b>${LABEL_CN[label]}</b> ${paths.length} 个：<span style="color:var(--muted)">${paths.sort().map(escapeHtml).join('、')}</span></div>`;
@@ -1078,6 +1146,11 @@ function rgbToHex(c) {
   const h = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0');
   return `#${h(c[0])}${h(c[1])}${h(c[2])}`;
 }
+function hexToRgb4(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  return [r, g, b, 1];
+}
+
 function hexToRgb(hex) {
   const v = hex.replace('#', '');
   return [parseInt(v.slice(0, 2), 16) / 255, parseInt(v.slice(2, 4), 16) / 255, parseInt(v.slice(4, 6), 16) / 255, 1];
@@ -1165,7 +1238,6 @@ function modelLabelSnapshot() {
   state.baseline = state.model.snapshot();
 }
 state.modelLabelSnapshot = modelLabelSnapshot;
-
 boot().catch((err) => {
   console.error(err);
   el('loading').innerHTML = `<div style="max-width:520px;text-align:center;line-height:1.7">

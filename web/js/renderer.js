@@ -46,10 +46,28 @@ precision highp float;
 in vec2 aA;
 in vec2 aB;
 in vec2 aCorner;
+in float aGid;                 // 这条边属于哪个区域（全局下标）
 uniform float uWidth;
+uniform sampler2D uHighlightTex;
+uniform int uTexW;
+uniform float uHighlightOn;
+uniform vec4 uColor;
+uniform vec4 uNewColor;
+uniform vec4 uUpgradeColor;
 out float vFacing;
+out vec4 vColor;
 ${GLSL_PROJECT}
 void main() {
+  vec4 col = uColor;
+  if (uHighlightOn > 0.5) {
+    int id = int(aGid + 0.5);
+    int hx = id % uTexW;
+    int hy = id / uTexW;
+    float code = texelFetch(uHighlightTex, ivec2(hx, hy), 0).r * 255.0;
+    if (code > 1.5) col = uUpgradeColor;
+    else if (code > 0.5) col = uNewColor;
+  }
+  vColor = col;
   float fa, fb;
   vec4 pa = projectPoint(aA, fa);
   vec4 pb = projectPoint(aB, fb);
@@ -69,11 +87,11 @@ void main() {
 const LINE_FS = /* glsl */ `#version 300 es
 precision highp float;
 in float vFacing;
-uniform vec4 uColor;
+in vec4 vColor;
 out vec4 outColor;
 void main() {
   if (vFacing < 0.0) discard;
-  outColor = uColor;
+  outColor = vColor;
 }`;
 
 const POINT_VS = /* glsl */ `#version 300 es
@@ -88,7 +106,7 @@ out float vFacing;
 out float vNew;
 ${GLSL_PROJECT}
 void main() {
-  // 这个节点上的点：最早出现在本期或更早
+  // 这个节点上的点：最早出现在本节点或更早
   bool keep = aFirst <= uNode + 0.5;
   vNew = abs(aFirst - uNode) < 0.5 ? 1.0 : 0.0;
   if (!keep) {
@@ -351,8 +369,41 @@ export class MapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.regionTexW, this.regionTexH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.regionData);
+    // 高亮（新增/升级行政区）用：与 regionTex 同尺寸，R 通道 0=普通 1=新增 2=升级
+    this.highlightData = new Uint8Array(this.regionTexW * this.regionTexH * 4);
+    if (this.highlightTex) gl.deleteTexture(this.highlightTex);
+    this.highlightTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.regionTexW, this.regionTexH, 0,
+                  gl.RGBA, gl.UNSIGNED_BYTE, this.highlightData);
     this.meshes.clear();
     this.builtKey = '';
+  }
+
+  /** 标记哪些区域的边界要高亮：codeOf(globalId) → 0/1/2 */
+  setHighlight(codeOf) {
+    const data = this.highlightData;
+    if (!data) return;
+    data.fill(0);
+    if (codeOf) {
+      for (const ds of this.datasets) {
+        if (!ds.visible || !ds.display) continue;
+        const n = ds.display.geo.nRegions;
+        for (let i = 0; i < n; i++) {
+          const code = codeOf(ds.idOffset + i);
+          if (code) data[(ds.idOffset + i) * 4] = code;
+        }
+      }
+    }
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.regionTexW, this.regionTexH,
+                     gl.RGBA, gl.UNSIGNED_BYTE, data);
+    this.needsRender = true;
   }
 
   /** labels: Map<globalId, labelIndex(0..7)> */
@@ -622,12 +673,12 @@ export class MapRenderer {
         }
       }
 
-      // 边界线段：外环和洞都要画
+      // 边界线段：外环和洞都要画（每条带区域 id，用来上高亮色）
       for (const pts of rings) {
         const n = pts.length / 2;
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
-          segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1]);
+          segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1], gid);
         }
       }
     }
@@ -649,7 +700,7 @@ export class MapRenderer {
     const segData = new Float32Array(segs);
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, segData, gl.DYNAMIC_DRAW);
-    mesh.segmentCount = segData.length / 4;
+    mesh.segmentCount = segData.length / 5;
 
     if (!mesh.fillVao) {
       mesh.fillVao = gl.createVertexArray();
@@ -665,11 +716,14 @@ export class MapRenderer {
       gl.bindVertexArray(mesh.lineVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
       gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
       gl.vertexAttribDivisor(0, 1);
       gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
       gl.vertexAttribDivisor(1, 1);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 20, 16);
+      gl.vertexAttribDivisor(3, 1);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
@@ -921,6 +975,17 @@ export class MapRenderer {
       const adaptive = Math.min(2.2, Math.max(0.4, Math.sqrt(view.scale / 4)));
       gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
+      const hl = this.options.highlightRegions && this.highlightTex;
+      gl.uniform1f(lp.uniforms.uHighlightOn, hl ? 1 : 0);
+      gl.uniform4fv(lp.uniforms.uNewColor, this.options.newRegionColor || [1, 0.55, 0, 1]);
+      gl.uniform4fv(lp.uniforms.uUpgradeColor, this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1]);
+      gl.uniform1i(lp.uniforms.uTexW, this.regionTexW);
+      if (hl) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
+        gl.uniform1i(lp.uniforms.uHighlightTex, 1);
+        gl.activeTexture(gl.TEXTURE0);
+      }
       for (const ds of this.datasets) {
         const mesh = this.meshes.get(ds.id);
         if (!ds.visible || !mesh || !mesh.segmentCount) continue;

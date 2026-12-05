@@ -51,7 +51,7 @@ LEVEL_WEIGHTS = [5, 4, 3, 2, 1]
 CORE = [
     dict(id="mainland", name="中国大陆", group="中国",
          file="border_data/mainland/china_mainland_boundaries_wgs.csv",
-         levels=[("国家", "all"), ("省级", 1), ("地级市", 2), ("区/县", "leaf")]),
+         levels=[("国家", "all"), ("省级", 1), ("地级", 2), ("县级", "leaf")]),
     dict(id="hongkong", name="香港", group="中国",
          file="border_data/hong_kong/hk_boundaries_wgs.csv",
          levels=[("特别行政区", "all"), ("区议会分区", "leaf")]),

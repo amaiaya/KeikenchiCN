@@ -74,7 +74,9 @@
           </div>
           <div class="row" style="margin-top:2px">
             <label class="mini" style="width:100%"><input type="checkbox" id="chk-point-diff">
-              高亮本期新增的轨迹点</label>
+              高亮本节点新增轨迹点</label>
+            <label class="mini" style="width:100%"><input type="checkbox" id="chk-region-highlight">
+              高亮本节点新增/升级行政区</label>
           </div>
           <canvas id="levelchart" width="580" height="200"></canvas>
           <div id="level-table" style="margin-top:6px;font-size:11.5px;color:var(--muted)"></div>
@@ -94,6 +96,8 @@
             <input type="range" id="rng-point-size" min="5" max="80" value="16" class="grow"></div>
           <div class="row"><label>新增点</label><input type="color" id="inp-diff-color" value="#0dd9c0">
             <input type="range" id="rng-diff-size" min="5" max="80" value="28" class="grow"></div>
+          <div class="row"><label>新增区界</label><input type="color" id="inp-new-region-color" value="#f97316"></div>
+          <div class="row"><label>升级区界</label><input type="color" id="inp-upgrade-region-color" value="#9333ea"></div>
           <div class="row"><label><input type="checkbox" id="chk-points" checked> 显示轨迹点</label></div>
           <button class="btn" id="btn-reset-style" style="width:100%;margin-top:2px">恢复默认外观</button>
         </div>
