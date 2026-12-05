@@ -260,6 +260,10 @@ class Handler(SimpleHTTPRequestHandler):
             if target == "current":
                 days = [current]
                 base = current
+            elif target == "current_and_earlier":
+                all_dates = sorted(str(d) for d in manifest.get("dates") or [])
+                days = [d for d in all_dates if d <= current] or [current]
+                base = current
             elif target == "dates":
                 days = [str(d) for d in payload.get("dates") or []]
                 base = current
@@ -286,14 +290,18 @@ class Handler(SimpleHTTPRequestHandler):
                 updated = apply_changes(data, changes)
                 written.append(write_label_json(day, updated).name)
 
+            # 根目录那份 CSV 永远代表最新一期，只有写到最新一期时才刷新它
+            all_dates = sorted(str(d) for d in manifest.get("dates") or [])
+            latest = all_dates[-1] if all_dates else current
+
             written_csv = []
             for day in days:
                 paths, labels, counts = labels_for_day(day, manifest)
                 target = write_csv(day, paths, labels, counts)
                 if target:
                     written_csv.append(target.name)
-                # 当前日期同时刷新根目录那份
-                if day == current:
+                # 最新一期同时刷新根目录那份
+                if day == latest:
                     root_target = write_csv(day, paths, labels, counts, root=True)
                     if root_target:
                         written_csv.append(root_target.name)

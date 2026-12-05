@@ -147,6 +147,11 @@
           <span class="d" id="save-current-desc">add_labels/add_label_list_fullname_YYYYMMDD.json</span></span>
         </label>
         <label class="choice">
+          <input type="radio" name="save-target" value="current_and_earlier">
+          <span><span class="t">当前节点和所有更早的历史节点</span>
+          <span class="d">当前这一期以及所有比它更早的日期都写入同样的修改，更晚的不动</span></span>
+        </label>
+        <label class="choice">
           <input type="radio" name="save-target" value="dates">
           <span><span class="t">指定的历史标签文件</span>
           <span class="d">把本次修改同步写入勾选的日期，并重算这些日期的世界等级</span></span>
