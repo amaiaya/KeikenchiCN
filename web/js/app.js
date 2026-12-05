@@ -504,7 +504,7 @@ function renderDatasetList() {
         <div class="ds-head">
           <input type="checkbox" ${ds.visible ? 'checked' : ''}>
           <span class="name">${ds.name}</span>
-          <span class="count">${ds.regions} 区</span>
+          <span class="count">${(ds.levels.find((lv) => lv.index === ds.level) || {}).nodes ?? ds.regions} 区</span>
         </div>
         <div class="ds-sub">
           <span>层级</span>

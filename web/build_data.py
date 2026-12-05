@@ -49,21 +49,21 @@ LEVEL_WEIGHTS = [5, 4, 3, 2, 1]
 CORE = [
     dict(id="mainland", name="中国大陆", group="中国",
          file="border_data/mainland/china_mainland_boundaries_wgs.csv",
-         levels=[("省级", 1), ("地级市", 2), ("区/县", "leaf")]),
+         levels=[("国家", "all"), ("省级", 1), ("地级市", 2), ("区/县", "leaf")]),
     dict(id="hongkong", name="香港", group="中国",
          file="border_data/hong_kong/hk_boundaries_wgs.csv",
-         levels=[("区议会分区", "leaf")]),
+         levels=[("特别行政区", "all"), ("区议会分区", "leaf")]),
     dict(id="macau", name="澳门", group="中国",
          file="border_data/macau/mc_boundaries_wgs.csv",
-         levels=[("堂区", "leaf")]),
+         levels=[("特别行政区", "all"), ("堂区", "leaf")]),
     dict(id="taiwan", name="台湾", group="中国",
-         file="border_data/taiwan/taiwan_town_boundaries_wgs.csv",
-         levels=[("省", 2), ("县市", "leaf")]),
+         file="border_data/taiwan/taiwan_township_boundaries_wgs.csv",
+         levels=[("特别行政区", "all"), ("省", 2), ("县市", 3), ("乡镇市区", "leaf")]),
     # 日本的 ext_path 深度不一致（北海道多一层振兴局、政令市多一层市），
     # 所以这里只用「都道府县 = 前两段」「市区町村 = 叶子」两级。
     dict(id="japan", name="日本", group="日本",
          file="border_data/japan/japan_boundaries_wgs.csv",
-         levels=[("都道府县", 2), ("市区町村", "leaf")]),
+         levels=[("国家", "all"), ("都道府县", 2), ("市区町村", "leaf")]),
 ]
 
 EXTRA = [
@@ -232,18 +232,25 @@ def dissolve_rings(children: list[list[list[tuple[int, int]]]]) -> list[list[tup
     return loops
 
 
-def level_key(tokens: list[str], spec) -> str:
-    """层级定义 -> 节点路径。spec 为整数表示取前 N 段，'leaf' 表示整条路径。"""
+def level_key(tokens: list[str], spec, root: str = "") -> str:
+    """层级定义 -> 节点路径。
+
+    - 整数 N：取路径前 N 段
+    - "leaf"：整条路径
+    - "all"：整个数据集合成一个节点（国家 / 特别行政区）
+    """
+    if spec == "all":
+        return root
     if spec == "leaf":
         return " ".join(tokens)
     return " ".join(tokens[: int(spec)])
 
 
-def build_level_nodes(leaves: list[dict], spec):
+def build_level_nodes(leaves: list[dict], spec, root: str = ""):
     """按层级把叶子分组，返回 [(node_path, [leaf_index...])]，按路径排序。"""
     groups = defaultdict(list)
     for idx, entry in enumerate(leaves):
-        groups[level_key(entry["path"].split(), spec)].append(idx)
+        groups[level_key(entry["path"].split(), spec, root)].append(idx)
     return [(key, groups[key]) for key in sorted(groups)]
 
 
@@ -369,47 +376,41 @@ def pack_dataset(spec: dict) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     level_specs = spec["levels"]
+    root_name = spec.get("root") or spec["name"]
     level_info = []
     level_paths = {}
     total_bytes = 0
     used = 0
     for name, lspec in level_specs:
-        nodes = build_level_nodes(entries, lspec)
-        if len(nodes) < 2 and len(level_specs) > 1:
-            continue  # 只有「全国」这一个节点的层级没有意义，跳过
+        nodes = build_level_nodes(entries, lspec, root_name)
+        if not nodes:
+            continue
         idx = used
         used += 1
-        is_leaf = lspec == "leaf"
-        if is_leaf:
-            rings_list = [(e["path"], e["rings"]) for e in entries]
-        else:
-            rings_list = []
-            for key, ids in nodes:
-                merged = dissolve_children([entries[i]["rings"] for i in ids])
-                if merged:
-                    rings_list.append((key, merged))
-                else:  # 极端情况下退回子区域原始环
-                    for i in ids:
-                        rings_list.append((entries[i]["path"], entries[i]["rings"]))
-        geo_id = spec["id"] if is_leaf else f"{spec['id']}@L{idx}"
+        # 同一路径下的多块（例如把若干多边形块拆成多行）合并成一块
+        rings_list = []
+        for key, ids in nodes:
+            if len(ids) == 1:
+                rings_list.append((key, entries[ids[0]]["rings"]))
+                continue
+            merged = dissolve_children([entries[i]["rings"] for i in ids])
+            if merged:
+                rings_list.append((key, merged))
+            else:
+                for i in ids:
+                    rings_list.append((entries[i]["path"], entries[i]["rings"]))
+        geo_id = spec["id"] if lspec == "leaf" else f"{spec['id']}@L{idx}"
         raw, stats = build_geometry([{"rings": rings} for _, rings in rings_list])
         out_path = out_dir / f"{geo_id}.bin.gz"
         with gzip.open(out_path, "wb", compresslevel=6) as fh:
             fh.write(raw)
         total_bytes += out_path.stat().st_size
 
-        # 节点 -> 叶子索引（渲染取色、统计、拾取都按这个来）
-        if is_leaf:
-            # 同名多块（如台湾）会重复出现，前端按路径合并成一个节点
-            paths = [e["path"] for e in entries]
-            starts = list(range(len(paths) + 1))
-            leaves_idx = list(range(len(paths)))
-        else:
-            paths, starts, leaves_idx = [], [0], []
-            for key, ids in nodes:
-                paths.append(key)
-                leaves_idx.extend(ids)
-                starts.append(len(leaves_idx))
+        paths = [key for key, _ in nodes]
+        starts, leaves_idx = [0], []
+        for _key, ids in nodes:
+            leaves_idx.extend(ids)
+            starts.append(len(leaves_idx))
 
         anchors = []
         for node_path, rings in rings_list:
@@ -417,26 +418,20 @@ def pack_dataset(spec: dict) -> dict:
             if a is None:
                 a = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             anchors.append([round(v, 5) for v in a])
+
         level_paths[str(idx)] = {"paths": paths, "starts": starts,
                                  "leaves": leaves_idx, "anchors": anchors}
         level_info.append({
             "index": idx,
             "name": name,
             "depth": len(paths[0].split()) if paths else 1,
-            "leaf": is_leaf,
+            "leaf": lspec == "leaf",
             "geo": f"geo/{geo_id}.bin.gz",
             "regions": stats["regions"],
             "nodes": len(set(paths)),
             "points": stats["points"],
             "bytes": out_path.stat().st_size,
         })
-
-    if not level_info:
-        print(f"  ! 跳过 {spec['id']}：没有可用的层级")
-        return None
-
-    (DATA / f"levels_{spec['id']}.json").write_text(
-        json.dumps(level_paths, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     # 默认层级：最粗、但确实把地区区分开（>=5 个节点）的那一级
     default_level = next((lv["index"] for lv in level_info if lv["nodes"] >= 5),

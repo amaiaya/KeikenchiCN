@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 import threading
@@ -31,6 +32,9 @@ TOTAL_LEVEL = PROJECT / "total_level.json"
 DATA_DIR = WEB / "data"
 
 LABEL_ORDER = ["lived", "stayed", "visited", "alighted", "passed"]
+LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
+CSV_NAME = "经过县区名_base-WGS_path-WGS.csv"
+HISTORY_CSV = "history/经过县区名_base-WGS_path-WGS_{day}.csv"
 WEIGHTS = [5, 4, 3, 2, 1]
 SAVE_LOCK = threading.Lock()
 
@@ -116,12 +120,19 @@ def effective_labels(entries, paths):
     return out
 
 
-def recompute_levels(day: str, manifest, dates):
-    """按某个日期的标签文件 + 轨迹点记录重算等级。"""
+def csv_counts(day):
+    """读取该期 CSV 的区域点数（用于判定「有轨迹点却没有显式标签 → 通過」）。"""
+    path = PROJECT / HISTORY_CSV.format(day=day)
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8", newline="") as fh:
+        return {row["name"]: int(float(row.get("count") or 0)) for row in csv.DictReader(fh)}
+
+
+def labels_for_day(day, manifest):
+    """按标签文件 + 点数算出全量有效标签，返回 (paths, labels, counts)。"""
     paths = all_paths(manifest)
-    data = read_label_json(day)
-    if data is None:
-        return None
+    data = read_label_json(day) or {}
     entries = []
     for key in LABEL_ORDER:
         for name in data.get(key, []):
@@ -129,13 +140,39 @@ def recompute_levels(day: str, manifest, dates):
             if tokens:
                 entries.append((tokens, LABEL_ORDER.index(key)))
     labels = effective_labels(entries, paths)
-
-    has_point = set()
-    for idx, _n in (dates.get(day, {}).get("counts") or []):
-        has_point.add(idx)
-    for i in range(len(paths)):
-        if labels[i] == 5 and i in has_point:
+    counts = csv_counts(day)
+    for i, path in enumerate(paths):
+        if labels[i] == 5 and counts.get(path, 0) > 0:
             labels[i] = 4
+    return paths, labels, counts
+
+
+def write_csv(day, paths, labels, counts, root=False):
+    """把某期的标签写回 经过县区名 CSV；标签为未踏且没点数的区域不写。"""
+    target = PROJECT / (CSV_NAME if root else HISTORY_CSV.format(day=day))
+    if not target.exists():
+        return None
+    rows = []
+    for i, path in enumerate(paths):
+        n = counts.get(path, 0)
+        if labels[i] == 5 and n == 0:
+            continue
+        rows.append({"name": path, "count": n,
+                     "label": LABEL_CN[labels[i]] if labels[i] < 5 else ""})
+    rows.sort(key=lambda r: r["name"])
+    if target.exists():
+        shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
+    with target.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, lineterminator="\n")
+        writer.writerow(["name", "count", "label"])
+        for r in rows:
+            writer.writerow([r["name"], r["count"], r["label"]])
+    return target
+
+
+def recompute_levels(day: str, manifest, dates):
+    """按某个日期的标签文件 + 轨迹点记录重算等级。"""
+    paths, labels, _counts = labels_for_day(day, manifest)
 
     counts = [0] * 6
     jcounts = [0] * 6
@@ -243,6 +280,18 @@ class Handler(SimpleHTTPRequestHandler):
                 updated = apply_changes(data, changes)
                 written.append(write_label_json(day, updated).name)
 
+            written_csv = []
+            for day in days:
+                paths, labels, counts = labels_for_day(day, manifest)
+                target = write_csv(day, paths, labels, counts)
+                if target:
+                    written_csv.append(target.name)
+                # 当前日期同时刷新根目录那份
+                if day == current:
+                    root_target = write_csv(day, paths, labels, counts, root=True)
+                    if root_target:
+                        written_csv.append(root_target.name)
+
             written_levels = {}
             if sync and TOTAL_LEVEL.exists():
                 for day in days:
@@ -254,6 +303,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {
                 "ok": True,
                 "files": written,
+                "csv": written_csv,
                 "levels": {d: v["world"][0] for d, v in written_levels.items()},
                 "time": time.strftime("%H:%M:%S"),
             }
