@@ -154,6 +154,106 @@ def read_dataset_rows(path: Path) -> tuple[list[dict], int]:
     return leaves, max_deep
 
 
+
+def dissolve_rings(children: list[list[list[tuple[int, int]]]]) -> list[list[tuple[int, int]]]:
+    """把若干子区域合并成一个轮廓：只出现一次的有向边构成外边界，成对出现的是内部边。
+
+    为了在 500 万点规模下控制内存，顶点先映射成连续整数 id，边用单个整数编码。
+    """
+    ids: dict[tuple[int, int], int] = {}
+    points: list[tuple[int, int]] = []
+
+    def point_id(pt):
+        got = ids.get(pt)
+        if got is None:
+            got = len(points)
+            ids[pt] = got
+            points.append(pt)
+        return got
+
+    edges: dict[int, int] = {}
+    for rings in children:
+        for ring in rings:
+            n = len(ring)
+            if n < 3:
+                continue
+            prev = point_id(ring[-1])
+            for pt in ring:
+                cur = point_id(pt)
+                if cur != prev:
+                    key = prev * (1 << 62) + cur
+                    edges[key] = edges.get(key, 0) + 1
+                prev = cur
+
+    if not edges:
+        return []
+
+    # 内部边会成对出现（a→b 与 b→a），把两者都抵消掉
+    boundary = []
+    for key in edges:
+        a, b = divmod(key, 1 << 62)
+        if a <= b:
+            continue  # 只处理 a > b 一侧，避免重复统计
+        rev = b * (1 << 62) + a
+        if edges.get(rev, 0) != edges[key]:
+            boundary.append(a * (1 << 62) + b)
+    for key in edges:
+        a, b = divmod(key, 1 << 62)
+        if a <= b and edges.get(b * (1 << 62) + a, 0) != edges[key]:
+            boundary.append(key)
+
+    if not boundary:
+        return []
+
+    succ: dict[int, list[int]] = {}
+    for key in boundary:
+        a, b = divmod(key, 1 << 62)
+        succ.setdefault(a, []).append(b)
+
+    used = set()
+    loops = []
+    for key in boundary:
+        start, first = divmod(key, 1 << 62)
+        if key in used:
+            continue
+        used.add(key)
+        loop = [start]
+        cur = first
+        closed = False
+        while True:
+            if cur == loop[0]:
+                closed = True
+                break
+            loop.append(cur)
+            nxt = None
+            for cand in succ.get(cur, ()):
+                ck = cur * (1 << 62) + cand
+                if ck not in used:
+                    nxt = cand
+                    break
+            if nxt is None:
+                break
+            used.add(cur * (1 << 62) + nxt)
+            cur = nxt
+        if closed and len(loop) >= 3:
+            loops.append([points[i] for i in loop])
+    return loops
+
+
+def build_level_geometry(leaves: list[dict], depth: int):
+    """按层级合并出父级轮廓，返回 [(path, rings)]。"""
+    groups = defaultdict(list)
+    for entry in leaves:
+        tokens = tuple(entry["path"].split())
+        groups[tokens[:depth]].append(entry["rings"])
+    out = []
+    for key in sorted(groups):
+        rings = dissolve_rings(groups[key])
+        if rings:
+            out.append((" ".join(key), rings))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 边界几何打包
 # ---------------------------------------------------------------------------
@@ -217,35 +317,73 @@ def pack_dataset(spec: dict) -> dict:
         print(f"  ! 跳过 {spec['id']}：没有解析到多边形")
         return None
 
-    raw, stats = build_geometry(entries)
+    leaf_depth = max(len(e["path"].split()) for e in entries)
+    depths = list(range(1, leaf_depth + 1))
+
     out_dir = DATA / "geo"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{spec['id']}.bin.gz"
-    with gzip.open(out_path, "wb", compresslevel=6) as fh:
-        fh.write(raw)
 
-    max_depth = max(len(e["path"].split()) for e in entries)
-    depths = list(range(1, max_depth + 1))
+    def emit(geo_id, nodes):
+        raw, stats = build_geometry([{"rings": rings} for _, rings in nodes])
+        out_path = out_dir / f"{geo_id}.bin.gz"
+        with gzip.open(out_path, "wb", compresslevel=6) as fh:
+            fh.write(raw)
+        return out_path, stats
+
+    levels = {}
+    total_bytes = 0
+    for depth in depths:
+        if depth < leaf_depth:
+            nodes = build_level_geometry(entries, depth)
+            if not nodes:
+                continue
+        else:
+            nodes = [(e["path"], e["rings"]) for e in entries]
+        geo_id = spec["id"] if depth == leaf_depth else f"{spec['id']}@L{depth}"
+        out_path, stats = emit(geo_id, nodes)
+        total_bytes += out_path.stat().st_size
+        levels[str(depth)] = {
+            "geo": f"geo/{geo_id}.bin.gz",
+            "glyph": geo_id,
+            "regions": stats["regions"],
+            "points": stats["points"],
+            "bytes": out_path.stat().st_size,
+            "paths": [p for p, _ in nodes],
+        }
+
+    # 用「去重后的节点路径数」作为层级规模（台湾等数据有重复块）
+    depth_counts = {d: len(set(levels[str(d)]["paths"])) for d in depths if str(d) in levels}
+    # 默认取「最高一级、且确实把地区分开」的层级（节点数 >= 5），否则用最细一级
+    default_level = next((d for d in depths if depth_counts.get(d, 0) >= 5), leaf_depth)
+
     level_names = {}
-    for depth in range(1, max(depths) + 1):
+    for depth in depths:
         level_names[depth] = spec.get("level_names", {}).get(depth, f"第 {depth} 级")
 
     info = {
         "id": spec["id"],
         "name": spec["name"],
         "group": spec["group"],
-        "file": str(path.relative_to(PROJECT)),
-        "geo": f"geo/{spec['id']}.bin.gz",
-        "geoBytes": out_path.stat().st_size,
+        "regions": levels[str(leaf_depth)]["regions"],
+        "geo": levels[str(leaf_depth)]["geo"],
+        "geoBytes": total_bytes,
         "depths": depths,
+        "depthCounts": {str(k): v for k, v in depth_counts.items()},
+        "defaultLevel": default_level,
         "levelNames": level_names,
         "bbox": [round(v, 5) for v in bbox],
-        "paths": [e["path"] for e in entries],
-        "names": [e["name"] for e in entries],
-        **stats,
+        "levels": {str(k): {kk: vv for kk, vv in v.items() if kk != "paths"} for k, v in levels.items()},
+        "paths": levels[str(leaf_depth)]["paths"],
     }
-    print(f"  {spec['id']:14s} {stats['regions']:5d} 区 / {stats['points']:8d} 点 "
-          f"{out_path.stat().st_size/1e6:6.1f} MB  {time.time()-t0:5.1f}s")
+    # 各层级的节点路径表写入单独文件，避免 manifest 过大
+    (DATA / f"levels_{spec['id']}.json").write_text(
+        json.dumps({k: v["paths"] for k, v in levels.items()}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    info["levelPathFile"] = f"levels_{spec['id']}.json"
+    leaf_points = levels[str(leaf_depth)]["points"]
+    print(f"  {spec['id']:14s} {len(depths)} 级 / 末级 {len(entries):5d} 区 {leaf_points:8d} 点 "
+          f"{total_bytes/1e6:6.1f} MB  默认 L{default_level}  {time.time()-t0:5.1f}s")
     return info
 
 
@@ -531,7 +669,8 @@ def main() -> int:
     (DATA / "dates.json").write_text(json.dumps(dates, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     total = sum(ds["geoBytes"] for ds in datasets) + points_info.get("bytes", 0)
-    print(f"完成：{len(datasets)} 个数据集，{sum(ds['regions'] for ds in datasets)} 个区县，"
+    leaf_total = sum(ds["depthCounts"][str(ds["depths"][-1])] for ds in datasets)
+    print(f"完成：{len(datasets)} 个数据集，末级共 {leaf_total} 个区县，"
           f"数据合计 {total/1e6:.1f} MB -> {DATA}")
     return 0
 

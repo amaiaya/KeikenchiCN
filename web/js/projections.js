@@ -185,6 +185,12 @@ vec2 worldOf(vec2 lonlat) {
 }
 
 // 返回 clip 坐标；z>0 表示位于球面正面
+// 屏幕像素坐标系统一为「x 向右、y 向下」，最后再翻转成裁剪空间（y 向上）。
+// 这样平面投影与球面投影的朝向不会互相打架。
+vec4 pixelToClip(vec2 px) {
+  return vec4(px.x / (uViewport.x * 0.5), -px.y / (uViewport.y * 0.5), 0.0, 1.0);
+}
+
 vec4 projectPoint(vec2 lonlat, out float facing) {
   if (uProj == 3) {
     float l = radians(lonlat.x);
@@ -192,15 +198,13 @@ vec4 projectPoint(vec2 lonlat, out float facing) {
     float cp = cos(p);
     vec3 v = vec3(cp * sin(l), sin(p), cp * cos(l));
     vec3 r = uRot * v;
-    vec2 sp = r.xy * uRadius;
     facing = r.z;
-    vec2 clip = (sp / (uViewport * 0.5));
-    return vec4(clip, 0.0, 1.0);
+    return pixelToClip(vec2(r.x, -r.y) * uRadius);
   }
   vec2 w = worldOf(lonlat);
   vec2 sp = (w - uCenter) * vec2(uScale, -uScale);
   facing = 1.0;
-  return vec4(sp / (uViewport * 0.5), 0.0, 1.0);
+  return pixelToClip(sp);
 }
 `;
 

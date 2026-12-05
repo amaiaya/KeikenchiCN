@@ -249,23 +249,21 @@ export class LabelLayer {
     }
     const items = [];
     for (const ds of model.datasets) {
-      if (!ds.visible || !ds.loaded) continue;
-      const depth = ds.level;
-      const nodes = model.nodesAtDepth(ds, depth);
+      if (!ds.visible || !ds.display) continue;
+      const nodes = model.nodesAtDepth(ds, ds.level);
       for (const node of nodes.values()) {
         if (node.label === 5) continue;
-        // 用第一个区域的包围盒中心作为标签锚点
-        const idx = node.ids[0];
-        const b = [
-          ds.bboxes[idx * 4], ds.bboxes[idx * 4 + 1],
-          ds.bboxes[idx * 4 + 2], ds.bboxes[idx * 4 + 3],
-        ];
-        const cx = (b[0] + b[2]) / 2;
-        const cy = (b[1] + b[3]) / 2;
+        const b = node.bbox;
+        if (!(b[2] >= b[0])) continue;
+        const cx = node.anchor ? node.anchor[0] : (b[0] + b[2]) / 2;
+        const cy = node.anchor ? node.anchor[1] : (b[1] + b[3]) / 2;
         const p = lonLatToScreen(view, cx, cy);
         if (!p) continue;
         if (p[0] < 0 || p[0] > view.width || p[1] < 0 || p[1] > view.height) continue;
-        const w = Math.abs(lonLatToScreen(view, b[2], cy)[0] - lonLatToScreen(view, b[0], cy)[0]);
+        const left = lonLatToScreen(view, b[0], cy);
+        const right = lonLatToScreen(view, b[2], cy);
+        if (!left || !right) continue;
+        const w = Math.abs(right[0] - left[0]);
         if (w < 46) continue;
         items.push({ x: p[0], y: p[1], w, text: node.path.split(' ').pop(), label: node.label });
       }

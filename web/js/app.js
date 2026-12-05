@@ -71,6 +71,20 @@ async function boot() {
 
   const canvas = el('map');
   const renderer = new MapRenderer(canvas);
+  // 瓦片是异步到达的，加载完成后需要重绘一次
+  renderer.onTileLoaded = () => { state.needsRender = true; };
+  renderer.onTileFailed = () => {
+    let fail = 0;
+    let ok = 0;
+    for (const t of renderer.tiles.values()) {
+      if (t.ready) ok += 1;
+      else if (t.failed) fail += 1;
+    }
+    if (fail >= 4 && ok === 0 && !state.tileWarned) {
+      state.tileWarned = true;
+      toast('底图瓦片加载失败，请检查网络或换一个底图源', true);
+    }
+  };
   state.renderer = renderer;
   const view = new View(canvas, state.model);
   state.view = view;
@@ -95,7 +109,7 @@ async function boot() {
   for (let i = 0; i < total; i++) {
     const ds = state.model.datasets[i];
     setLoading(`读取行政区边界：${ds.name}（${i + 1}/${total}）`);
-    await state.model.loadDataset(ds);
+    await ensureLevel(ds);
   }
   setLoading('读取轨迹点…');
   const points = await loadPoints('data/points.bin.gz');
@@ -106,7 +120,8 @@ async function boot() {
   renderer.setPalette(state.palette);
   refreshLabels();
 
-  applyHash(view) || view.fitToData(state.model.datasets.filter((d) => d.visible));
+  buildBasemapAttrib();  // 默认无底图
+  await applyHash(view) || view.fitToData(state.model.datasets.filter((d) => d.visible));
   view.attach({
     onHover: handleHover,
     onSelect: handleSelect,
@@ -120,7 +135,6 @@ async function boot() {
   const params = new URLSearchParams(location.hash.replace(/^#/, ''));
   if (params.get('coarse') === '1') state.renderer.options.forceCoarse = true;
   el('loading').classList.add('hide');
-  buildBasemapAttrib();
   updateAll();
   loop();
   requestAnimationFrame(loop);
@@ -130,6 +144,27 @@ function setLoading(text) {
   const node = el('loading');
   if (node.classList.contains('hide')) node.classList.remove('hide');
   el('loading-text').textContent = text;
+}
+
+// ---------------------------------------------------------------------------
+/** 确保数据集当前层级的几何已载入，并同步给渲染器 */
+async function ensureLevel(ds) {
+  const entry = await state.model.loadLevel(ds, ds.level);
+  ds.display = entry;
+  ds.displayLabels = state.model.displayLabels(ds);
+  return entry;
+}
+
+async function changeLevel(ds, depth) {
+  ds.level = depth;
+  state.model.saveLevelPreferences();
+  setLoading(`读取 ${ds.name} 的 ${ds.levelNames[depth] || depth} 边界…`);
+  await ensureLevel(ds);
+  el('loading').classList.add('hide');
+  state.model.recompute();
+  refreshLabels();
+  renderDatasetList();
+  updateAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -156,8 +191,15 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+function refreshDisplayLabels() {
+  for (const ds of state.model.datasets) {
+    if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
+  }
+  refreshLabels();
+}
+
 function refreshLabels() {
-  state.renderer.setLabels((ds, i) => state.model.labelsOf(ds)[i]);
+  state.renderer.setLabels((ds, i) => (ds.displayLabels ? ds.displayLabels[i] : NONE_INDEX));
   state.needsRender = true;
 }
 
@@ -245,7 +287,7 @@ function renderEditorButtons(node) {
       const { ds, node } = state.selectedNode;
       const override = el('ed-override').checked;
       state.model.setLabelForNode(node, i === NONE_INDEX ? null : i, override);
-      refreshLabels();
+      refreshDisplayLabels();
       updateAll();
       openEditor({ ds, index: node.ids[0] });
     };
@@ -279,13 +321,9 @@ function buildUI() {
   renderDatasetList();
 
   // 底图
-  el('sel-basemap').onchange = (e) => {
-    const cfg = BASEMAPS[e.target.value] || BASEMAPS[''];
-    state.renderer.setTileSource(cfg.url);
-    el('attrib').innerHTML = cfg.attrib || '';
-    el('attrib').style.display = (cfg.attrib && el('chk-attrib').checked) ? '' : 'none';
-    state.needsRender = true;
-  };
+  el('sel-basemap').onchange = (e) => setBasemap(e.target.value);
+  const topSel = el('sel-basemap-top');
+  if (topSel) topSel.onchange = (e) => setBasemap(e.target.value);
   el('chk-attrib').onchange = (e) => {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
@@ -350,6 +388,9 @@ function buildUI() {
     const date = state.model.availableDates[Number(slider.value)];
     state.model.date = date;
     state.model.recompute();
+    for (const ds of state.model.datasets) {
+      if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
+    }
     refreshLabels();
     updateAll();
   };
@@ -364,6 +405,19 @@ function buildUI() {
     a.download = `世界迷雾_${state.model.date}.png`;
     a.href = el('map').toDataURL('image/png');
     a.click();
+  };
+  el('btn-reset-levels').onclick = async () => {
+    state.model.resetLevelPreferences();
+    for (const ds of state.model.datasets) {
+      setLoading(`恢复默认层级：${ds.name}…`);
+      await ensureLevel(ds);
+    }
+    el('loading').classList.add('hide');
+    state.model.recompute();
+    refreshDisplayLabels();
+    renderDatasetList();
+    updateAll();
+    toast('已恢复默认层级');
   };
   el('btn-save').onclick = openSaveModal;
   el('btn-undo-all').onclick = () => {
@@ -388,12 +442,12 @@ function buildUI() {
     if (e.key >= '1' && e.key <= '5') {
       const i = Number(e.key) - 1;
       state.model.setLabelForNode(state.selectedNode.node, i, el('ed-override').checked);
-      refreshLabels(); updateAll();
+      refreshDisplayLabels(); updateAll();
       openEditor(state.selected);
     }
     if (e.key === '0') {
       state.model.setLabelForNode(state.selectedNode.node, null, false);
-      refreshLabels(); updateAll();
+      refreshDisplayLabels(); updateAll();
       openEditor(state.selected);
     }
   });
@@ -430,25 +484,44 @@ function renderDatasetList() {
         </div>
         <div class="ds-sub">
           <span>层级</span>
-          <select>${ds.depths.map((d) => `<option value="${d}" ${d === ds.level ? 'selected' : ''}>${ds.levelNames[d] || d}</option>`).join('')}</select>
+          <select title="默认显示最高一级行政区">${ds.depths.map((d) => {
+            const n = ds.depthCounts ? ds.depthCounts[String(d)] : null;
+            const label = ds.levelNames[d] || `第 ${d} 级`;
+            return `<option value="${d}" ${d === ds.level ? 'selected' : ''}>${label}${n ? ` · ${n}` : ''}</option>`;
+          }).join('')}</select>
         </div>`;
       const chk = box.querySelector('input');
-      chk.onchange = () => {
+      chk.onchange = async () => {
         ds.visible = chk.checked;
+        if (ds.visible && !ds.display) {
+          setLoading(`读取 ${ds.name} 的边界…`);
+          await ensureLevel(ds);
+          el('loading').classList.add('hide');
+        }
         state.needsRender = true;
-        refreshLabels();
+        refreshDisplayLabels();
         updateAll();
       };
       const sel = box.querySelector('select');
-      sel.onchange = () => {
-        ds.level = Number(sel.value);
-        state.model.recompute();
-        refreshLabels();
-        updateAll();
-      };
+      sel.onchange = () => { changeLevel(ds, Number(sel.value)); };
       list.appendChild(box);
     }
   }
+}
+
+function setBasemap(key) {
+  const cfg = BASEMAPS[key] || BASEMAPS[''];
+  const realKey = BASEMAPS[key] ? key : '';
+  state.basemap = realKey;
+  state.renderer.setTileSource(cfg.url);
+  for (const id of ['sel-basemap', 'sel-basemap-top']) {
+    const node = el(id);
+    if (node) node.value = realKey;
+  }
+  const attrib = el('attrib');
+  attrib.innerHTML = cfg.attrib || '';
+  attrib.style.display = cfg.attrib && el('chk-attrib').checked ? '' : 'none';
+  state.needsRender = true;
 }
 
 function buildSaveModal() {
@@ -726,7 +799,7 @@ function renderPending() {
     undo.textContent = '撤销';
     undo.onclick = () => {
       state.model.setLabel(c.path, c.from === null ? null : c.from);
-      refreshLabels();
+      refreshDisplayLabels();
       updateAll();
     };
     row.appendChild(undo);
@@ -744,7 +817,7 @@ function restoreBaseline() {
   }
   model.dirtyDates.clear();
   model.recompute();
-  refreshLabels();
+  refreshDisplayLabels();
   updateAll();
 }
 
@@ -777,7 +850,7 @@ function syncHash() {
   if (levels.length) params.set('lv', levels.join(','));
   history.replaceState(null, '', `#${params.toString()}`);
 }
-function applyHash(view) {
+async function applyHash(view) {
   const raw = location.hash.replace(/^#/, '');
   if (!raw) return false;
   const params = new URLSearchParams(raw);
@@ -797,21 +870,27 @@ function applyHash(view) {
   const z = Number(params.get('z'));
   if (Number.isFinite(z)) view.zoom = z;
   view.applyZoom();
+  const bm = params.get('basemap');
+  if (bm !== null && BASEMAPS[bm] !== undefined) setBasemap(bm);
   const lv = params.get('lv');
   if (lv) {
     for (const part of lv.split(',')) {
       const [id, depth] = part.split(':');
       const ds = state.model.byId.get(id);
-      if (ds && Number(depth) > 0) ds.level = Number(depth);
+      if (ds && Number(depth) > 0 && ds.depths.includes(Number(depth))) ds.level = Number(depth);
     }
+    for (const ds of state.model.datasets) await ensureLevel(ds);
     state.model.recompute();
-    refreshLabels();
+    refreshDisplayLabels();
     renderDatasetList();
   }
   const d = params.get('d');
   if (d && state.model.availableDates.includes(d)) {
     state.model.date = d;
     state.model.recompute();
+    for (const ds of state.model.datasets) {
+      if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
+    }
     refreshLabels();
   }
   view.emit();
@@ -819,8 +898,8 @@ function applyHash(view) {
 }
 
 function buildBasemapAttrib() {
-  el('attrib').style.display = 'none';
-  el('sel-basemap').value = '';
+  // 默认关闭底图
+  setBasemap('');
 }
 
 // 记录/恢复标签快照（用于「待保存修改」与撤销）

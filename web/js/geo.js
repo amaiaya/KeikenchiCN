@@ -135,3 +135,40 @@ export function computeRegionBBoxes(geo) {
   }
   return out;
 }
+
+
+/** 每个区域的「标注点」：取面积最大的那条环的形心（跨国岛屿的行政区不会偏到海上） */
+export function computeRegionAnchors(geo) {
+  const { nRegions, regionRingStart, ringPointStart, lon, lat } = geo;
+  const out = new Float32Array(nRegions * 2);
+  for (let r = 0; r < nRegions; r++) {
+    let bestArea = -1;
+    let bx = 0;
+    let by = 0;
+    for (let g = regionRingStart[r]; g < regionRingStart[r + 1]; g++) {
+      const s = ringPointStart[g];
+      const e = ringPointStart[g + 1];
+      let area = 0;
+      let cx = 0;
+      let cy = 0;
+      for (let i = s; i < e; i++) {
+        const j = i + 1 === e ? s : i + 1;
+        const x0 = lon[i], y0 = lat[i], x1 = lon[j], y1 = lat[j];
+        const cross = x0 * y1 - x1 * y0;
+        area += cross;
+        cx += (x0 + x1) * cross;
+        cy += (y0 + y1) * cross;
+      }
+      area *= 0.5;
+      const abs = Math.abs(area);
+      if (abs > bestArea && abs > 0) {
+        bestArea = abs;
+        bx = cx / (6 * area);
+        by = cy / (6 * area);
+      }
+    }
+    out[r * 2] = bx;
+    out[r * 2 + 1] = by;
+  }
+  return out;
+}

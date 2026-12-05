@@ -13,6 +13,16 @@
     <span class="sub" id="subtitle">加载中…</span>
     <div class="level-badge"><span>世界等级</span><b id="world-level">–</b></div>
     <div class="spacer"></div>
+    <label class="hdr-field" title="底图（默认关闭）">
+      底图
+      <select id="sel-basemap-top">
+        <option value="">无底图</option>
+        <option value="osm">OpenStreetMap</option>
+        <option value="carto-light">CARTO 浅色</option>
+        <option value="carto-dark">CARTO 暗色</option>
+        <option value="osm-humanitarian">OSM 人道主义</option>
+      </select>
+    </label>
     <button class="btn" id="btn-reset-view" title="恢复全图视野">复位视野</button>
     <button class="btn" id="btn-snapshot" title="把当前画面导出为 PNG">导出图片</button>
     <button class="btn warn" id="btn-save" disabled>保存修改 <span id="pending-count"></span></button>
@@ -22,15 +32,18 @@
     <aside id="sidebar">
       <section class="section" data-key="datasets">
         <h2>数据集 <span class="chev">▾</span></h2>
-        <div class="body" id="dataset-list"></div>
+        <div class="body">
+          <div id="dataset-list"></div>
+          <button class="btn" id="btn-reset-levels" style="width:100%;margin-top:2px">恢复默认层级</button>
+        </div>
       </section>
 
       <section class="section" data-key="view">
         <h2>投影与底图 <span class="chev">▾</span></h2>
         <div class="body">
           <div class="row"><label>投影</label><select id="sel-projection" class="grow"></select></div>
-          <div class="row"><label>底图</label><select id="sel-basemap" class="grow">
-            <option value="">无底图</option>
+          <div class="row"><label>底图</label><select id="sel-basemap" class="grow" title="默认关闭；选择后会从在线瓦片服务加载">
+            <option value="">无底图（默认）</option>
             <option value="osm">OpenStreetMap</option>
             <option value="carto-light">CARTO 浅色</option>
             <option value="carto-dark">CARTO 暗色</option>

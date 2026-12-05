@@ -6,7 +6,7 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js';
+import { computeRegionAnchors, computeRegionBBoxes, loadGeometry } from './geo.js';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
@@ -27,23 +27,40 @@ export const DEFAULT_COLORS = [
   [0.12, 0.12, 0.15, 0.9],
 ];
 
+export const LEVEL_PREF_KEY = 'keikenchi.levels';
+
+function loadLevelPrefs() {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    return JSON.parse(localStorage.getItem(LEVEL_PREF_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
 export class Model {
   constructor(manifest, dates) {
     this.manifest = manifest;
     this.dates = dates;
-    this.datasets = manifest.datasets.map((ds) => ({
-      ...ds,
-      loaded: false,
-      visible: true,
-      counted: true,
-      level: ds.depths[ds.depths.length - 1],
-      geoUrl: ds.geo,
-      geo: null,
-    }));
+    const prefs = loadLevelPrefs();
+    this.datasets = manifest.datasets.map((ds) => {
+      const fallback = ds.defaultLevel || ds.depths[ds.depths.length - 1];
+      const saved = Number(prefs[ds.id]);
+      return {
+        ...ds,
+        loaded: false,
+        visible: true,
+        counted: true,
+        levelCache: new Map(),   // depth -> { geo, bboxes, paths, starts, leaves, pidx }
+        // 默认显示最高一级行政区；用户改过的层级记录在 localStorage 里
+        level: ds.depths.includes(saved) ? saved : fallback,
+        geo: null,
+      };
+    });
     let offset = 0;
     for (const ds of this.datasets) {
       ds.offset = offset;
-      offset += ds.regions;
+      offset += ds.regions;  // 末级区域数作为纹理槽位的上界
     }
     this.totalRegions = offset;
     this.byId = new Map(this.datasets.map((ds) => [ds.id, ds]));
@@ -70,6 +87,27 @@ export class Model {
     this.recompute();
   }
 
+  /** 保存各数据集当前层级，作为下次打开的默认值 */
+  saveLevelPreferences() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const out = {};
+      for (const ds of this.datasets) out[ds.id] = ds.level;
+      localStorage.setItem(LEVEL_PREF_KEY, JSON.stringify(out));
+    } catch { /* 隐私模式下忽略 */ }
+  }
+
+  /** 恢复成 build_data.py 给出的默认层级 */
+  resetLevelPreferences() {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(LEVEL_PREF_KEY);
+    } catch { /* 忽略 */ }
+    for (const ds of this.datasets) {
+      ds.level = ds.defaultLevel || ds.depths[ds.depths.length - 1];
+    }
+    this.recompute();
+  }
+
   datasetOfIndex(globalIdx) {
     for (const ds of this.datasets) {
       if (globalIdx >= ds.offset && globalIdx < ds.offset + ds.regions) return ds;
@@ -78,15 +116,98 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
-  async loadDataset(ds) {
-    if (ds.loaded) return ds;
-    const geo = await loadGeometry(`data/${ds.geoUrl}`);
-    ds.geo = geo;
-    ds.bboxes = computeRegionBBoxes(geo);
-    ds.ringCache = new Map();
-    ds.regionBBox = (i) => [ds.bboxes[i * 4], ds.bboxes[i * 4 + 1], ds.bboxes[i * 4 + 2], ds.bboxes[i * 4 + 3]];
+  /** 载入某个层级的几何；节点到末级区域的映射也在这一步算好（与几何无关，只做一次） */
+  async loadLevel(ds, depth) {
+    if (ds.levelCache.has(depth)) return ds.levelCache.get(depth);
+    const info = ds.levels[String(depth)];
+    if (!info) throw new Error(`${ds.id} 没有第 ${depth} 级数据`);
+    const geo = await loadGeometry(`data/${info.geo}`);
+    const entry = {
+      depth,
+      geo,
+      regions: info.regions,
+      bboxes: computeRegionBBoxes(geo),
+      anchors: computeRegionAnchors(geo),
+      paths: null,
+      starts: null,
+      leaves: null,
+      pidx: null,
+    };
+    ds.levelCache.set(depth, entry);
     ds.loaded = true;
-    return ds;
+    // 节点路径表（单独文件，避免 manifest 过大）
+    if (!ds.levelPaths) {
+      const res = await fetch(`data/${ds.levelPathFile}`);
+      ds.levelPaths = await res.json();
+    }
+    entry.paths = ds.levelPaths[String(depth)] || [];
+    this.buildNodeIndex(ds, entry);
+    return entry;
+  }
+
+  /** 层级里第 i 个节点对应哪些末级区域 */
+  buildNodeIndex(ds, entry) {
+    if (!ds.leafByPrefix) {
+      ds.leafByPrefix = new Map();
+      ds.paths.forEach((path, i) => {
+        const tokens = path.split(' ');
+        for (let d = 1; d <= tokens.length; d++) {
+          const key = `${d}|${tokens.slice(0, d).join(' ')}`;
+          let arr = ds.leafByPrefix.get(key);
+          if (!arr) ds.leafByPrefix.set(key, arr = []);
+          arr.push(i);
+        }
+      });
+    }
+    const n = entry.regions;
+    const starts = new Int32Array(n + 1);
+    const leaves = [];
+    const pidx = new Int32Array(n);
+    const indexOfLeafPath = ds._leafIndex || (ds._leafIndex = new Map(ds.paths.map((p, i) => [p, i])));
+    for (let i = 0; i < n; i++) {
+      starts[i] = leaves.length;
+      const path = entry.paths[i];
+      const arr = ds.leafByPrefix.get(`${entry.depth}|${path}`) || [];
+      for (const leaf of arr) leaves.push(leaf);
+      pidx[i] = indexOfLeafPath.has(path) ? indexOfLeafPath.get(path) : -1;
+    }
+    starts[n] = leaves.length;
+    entry.starts = starts;
+    entry.leaves = Int32Array.from(leaves);
+    entry.pidx = pidx;
+  }
+
+  /** 当前层级下每个显示区域的标签 */
+  displayLabels(ds) {
+    const entry = ds.levelCache.get(ds.level);
+    if (!entry) return null;
+    const eff = this.ensureEffective(this.date).get(ds.id);
+    const out = new Int8Array(entry.regions);
+    for (let i = 0; i < entry.regions; i++) {
+      const s = entry.starts[i];
+      const e = entry.starts[i + 1];
+      let best = NONE_INDEX;
+      for (let k = s; k < e; k++) {
+        const v = eff[entry.leaves[k]];
+        if (v < best) best = v;
+      }
+      out[i] = best;
+    }
+    return out;
+  }
+
+  /** 当前层级下每个显示区域的轨迹点（抽样）计数 */
+  displayCounts(ds) {
+    const entry = ds.levelCache.get(ds.level);
+    if (!entry) return null;
+    const src = this.countStore.get(this.date).get(ds.id);
+    const out = new Int32Array(entry.regions);
+    for (let i = 0; i < entry.regions; i++) {
+      let sum = 0;
+      for (let k = entry.starts[i]; k < entry.starts[i + 1]; k++) sum += src[entry.leaves[k]];
+      out[i] = sum;
+    }
+    return out;
   }
 
   /** 每 10 个采样点约有 1 个被记录，count 是抽样数 */
@@ -170,10 +291,9 @@ export class Model {
     this._nodes = new Map();
   }
 
-  labelsOf(ds, date = this.date) {
-    const disp = this.display.get(date);
-    if (disp && disp.has(ds.id)) return disp.get(ds.id);
-    return this.ensureEffective(date).get(ds.id);
+  /** 当前层级下每个显示区域的标签（供渲染器取色） */
+  labelsOf(ds) {
+    return this.displayLabels(ds);
   }
 
   effectiveOf(ds, idx, date = this.date) {
@@ -186,37 +306,31 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
-  /** 某个层级下的节点列表 */
-  nodesAtDepth(ds, depth) {
+  /** 当前层级下的节点列表（Map<path, node>） */
+  nodesAtDepth(ds, depth = ds.level) {
     const key = `${this.date}|${ds.id}|${depth}`;
     if (!this._nodes) this._nodes = new Map();
     if (this._nodes.has(key)) return this._nodes.get(key);
+    const entry = ds.levelCache.get(depth);
     const map = new Map();
-    const eff = this.ensureEffective(this.date).get(ds.id);
-    const counts = this.countStore.get(this.date).get(ds.id);
-    for (let i = 0; i < ds.regions; i++) {
-      const toks = ds.paths[i].split(' ');
-      const d = Math.min(depth, toks.length);
-      const path = toks.slice(0, d).join(' ');
-      let node = map.get(path);
-      if (!node) {
-        node = { path, ids: [], label: NONE_INDEX, count: 0, depth: d, ownLabel: NONE_INDEX, bbox: [1e9, 1e9, -1e9, -1e9] };
-        map.set(path, node);
+    if (entry) {
+      const labels = this.displayLabels(ds);
+      const counts = this.displayCounts(ds);
+      const store = this.labelStore.get(this.date);
+      for (let i = 0; i < entry.regions; i++) {
+        const path = entry.paths[i];
+        map.set(path, {
+          path,
+          index: i,
+          ids: entry.leaves.subarray(entry.starts[i], entry.starts[i + 1]),
+          label: labels[i],
+          count: counts[i],
+          depth,
+          ownLabel: store.has(path) ? store.get(path) : NONE_INDEX,
+          bbox: [entry.bboxes[i * 4], entry.bboxes[i * 4 + 1], entry.bboxes[i * 4 + 2], entry.bboxes[i * 4 + 3]],
+          anchor: [entry.anchors[i * 2], entry.anchors[i * 2 + 1]],
+        });
       }
-      node.ids.push(i);
-      if (eff[i] < node.label) node.label = eff[i];
-      node.count += counts[i];
-      const b = ds.bboxes;
-      if (b) {
-        if (b[i * 4] < node.bbox[0]) node.bbox[0] = b[i * 4];
-        if (b[i * 4 + 1] < node.bbox[1]) node.bbox[1] = b[i * 4 + 1];
-        if (b[i * 4 + 2] > node.bbox[2]) node.bbox[2] = b[i * 4 + 2];
-        if (b[i * 4 + 3] > node.bbox[3]) node.bbox[3] = b[i * 4 + 3];
-      }
-    }
-    for (const node of map.values()) {
-      node.ownLabel = this.labelStore.get(this.date).has(node.path)
-        ? this.labelStore.get(this.date).get(node.path) : NONE_INDEX;
     }
     this._nodes.set(key, map);
     return map;
@@ -297,18 +411,19 @@ export class Model {
     if (!hit) return null;
     const [lon, lat] = hit;
     for (const ds of this.datasets) {
-      if (!ds.visible || !ds.loaded) continue;
-      const b = ds.bboxes;
-      for (let i = 0; i < ds.regions; i++) {
+      const entry = ds.levelCache.get(ds.level);
+      if (!ds.visible || !entry) continue;
+      const b = entry.bboxes;
+      for (let i = 0; i < entry.regions; i++) {
         if (lon < b[i * 4] || lon > b[i * 4 + 2] || lat < b[i * 4 + 1] || lat > b[i * 4 + 3]) continue;
-        if (this.contains(ds, i, lon, lat)) return { ds, index: i };
+        if (this.contains(entry, i, lon, lat)) return { ds, index: i, entry };
       }
     }
     return null;
   }
 
-  contains(ds, idx, lon, lat) {
-    const { regionRingStart, ringPointStart, lon: LON, lat: LAT } = ds.geo;
+  contains(entry, idx, lon, lat) {
+    const { regionRingStart, ringPointStart, lon: LON, lat: LAT } = entry.geo;
     let inside = false;
     for (let r = regionRingStart[idx]; r < regionRingStart[idx + 1]; r++) {
       for (let i = ringPointStart[r], j = ringPointStart[r + 1] - 1; i < ringPointStart[r + 1]; j = i++) {

@@ -53,8 +53,9 @@ void main() {
   float fa, fb;
   vec4 pa = projectPoint(aA, fa);
   vec4 pb = projectPoint(aB, fb);
-  vec2 sa = pa.xy / pa.w * uViewport * 0.5;
-  vec2 sb = pb.xy / pb.w * uViewport * 0.5;
+  // 还原成「y 向下」的屏幕像素，做屏幕空间膨胀，再转回裁剪空间
+  vec2 sa = vec2(pa.x, -pa.y) / pa.w * uViewport * 0.5;
+  vec2 sb = vec2(pb.x, -pb.y) / pb.w * uViewport * 0.5;
   vec2 d = sb - sa;
   float len = length(d);
   vec2 dir = len > 0.0001 ? d / len : vec2(1.0, 0.0);
@@ -62,7 +63,7 @@ void main() {
   vec2 pos = mix(sa, sb, aCorner.x) + nrm * aCorner.y * (uWidth * 0.5);
   vFacing = min(fa, fb);
   if (len < 0.0001) { pos = vec2(-1e6); }
-  gl_Position = vec4(pos / (uViewport * 0.5), 0.0, 1.0);
+  gl_Position = pixelToClip(pos);
 }`;
 
 const LINE_FS = /* glsl */ `#version 300 es
@@ -307,7 +308,7 @@ export class MapRenderer {
     let offset = 0;
     for (const ds of datasets) {
       ds.idOffset = offset;
-      offset += ds.geo.nRegions;
+      offset += ds.regions;  // 每个数据集槽位按末级区域数分配，各层级都能落进去
     }
     this.totalRegions = offset;
     this.regionTexW = Math.min(1024, Math.max(1, offset));
@@ -332,8 +333,8 @@ export class MapRenderer {
     if (!data) return;
     data.fill(0);
     for (const ds of this.datasets) {
-      if (!ds.visible) continue;
-      const n = ds.geo.nRegions;
+      if (!ds.visible || !ds.display) continue;
+      const n = ds.display.geo.nRegions;
       for (let i = 0; i < n; i++) {
         const gid = ds.idOffset + i;
         const v = labelOf(ds, i) ?? 5;
@@ -479,12 +480,13 @@ export class MapRenderer {
 
     for (const ds of this.datasets) {
       const mesh = this.meshes.get(ds.id);
-      const need = ds.visible && ds.loaded;
+      const display = ds.display;
+      const need = ds.visible && display;
       if (!need) {
         if (mesh) { gl.deleteBuffer(mesh.vertexBuffer); gl.deleteBuffer(mesh.lineBuffer); this.meshes.delete(ds.id); }
         continue;
       }
-      this.buildMesh(ds, mesh, tol, buildRect);
+      this.buildMesh(ds, mesh, tol, buildRect, display);
     }
     this.builtKey = view.proj === 'globe'
       ? `globe|${Math.round(Math.log2(view.scale) * 6)}`
@@ -492,18 +494,18 @@ export class MapRenderer {
     this.builtRect = rect;
   }
 
-  buildMesh(ds, existing, tol, buildRect) {
+  buildMesh(ds, existing, tol, buildRect, display) {
     const gl = this.gl;
-    const { regionRingStart, ringPointStart, lon, lat, nRegions } = ds.geo;
+    const { regionRingStart, ringPointStart, lon, lat, nRegions } = display.geo;
+    const bboxes = display.bboxes;
     if (!ds.ringCache) ds.ringCache = new Map();
 
     const idxs = [];
     if (buildRect && lon.length) {
       const [x0, y0, x1, y1] = buildRect;
       for (let i = 0; i < nRegions; i++) {
-        const b = ds.regionBBox(i);
-        if (!b) continue;
-        if (b[2] < x0 || b[0] > x1 || b[3] < y0 || b[1] > y1) continue;
+        const b0 = bboxes[i * 4], b1 = bboxes[i * 4 + 1];
+        if (bboxes[i * 4 + 2] < x0 || b0 > x1 || bboxes[i * 4 + 3] < y0 || b1 > y1) continue;
         idxs.push(i);
       }
     } else {
@@ -519,7 +521,7 @@ export class MapRenderer {
       const gid = ds.idOffset + ri;
       let emitted = false;
       for (let r = rs; r < re; r++) {
-        const pts = this.ringPoints(ds, r, tol);
+        const pts = this.ringPoints(display, r, tol);
         if (!pts || pts.length < 6) continue;
         emitted = true;
         const tri = earcut(pts);
@@ -583,12 +585,14 @@ export class MapRenderer {
   }
 
   /** 取一条环（按容差抽稀后）的坐标数组，结果缓存 */
-  ringPoints(ds, ringIndex, tol) {
+  ringPoints(display, ringIndex, tol) {
     const bucket = tol > 1e-6 ? Math.round(Math.log2(Math.max(tol, 1e-9)) * 2) : 999;
     const key = ringIndex * 2048 + (bucket + 64);
-    let pts = ds.ringCache.get(key);
+    if (!display.ringCache) display.ringCache = new Map();
+    const cache = display.ringCache;
+    let pts = cache.get(key);
     if (pts) return pts;
-    const { ringPointStart, lon, lat } = ds.geo;
+    const { ringPointStart, lon, lat } = display.geo;
     const ps = ringPointStart[ringIndex];
     const pe = ringPointStart[ringIndex + 1];
     const count = pe - ps;
@@ -607,8 +611,8 @@ export class MapRenderer {
       }
       pts = simplify(arr, tol);
     }
-    if (ds.ringCache.size > 60000) ds.ringCache.clear();
-    ds.ringCache.set(key, pts);
+    if (cache.size > 60000) cache.clear();
+    cache.set(key, pts);
     return pts;
   }
 
@@ -652,7 +656,7 @@ export class MapRenderer {
       tile.ready = true;
       this.onTileLoaded?.();
     };
-    img.onerror = () => { tile.failed = true; };
+    img.onerror = () => { tile.failed = true; this.onTileFailed?.(); };
     img.src = url;
     return tile;
   }
@@ -715,37 +719,40 @@ export class MapRenderer {
     gl.uniform1i(prog.uniforms.uTex, 0);
     gl.activeTexture(gl.TEXTURE0);
 
-    let list;
+    // 统一换算成「经纬度可见范围」，再据此挑瓦片
+    let lon0, lon1, lat0, lat1;
     if (view.proj === 'globe') {
-      list = [];
-      // 只取面向摄像机的半球：用中心经纬度估算对应瓦片范围
-      const lat = view.centerLat;
-      const lon = view.centerLon;
-      const spanLat = Math.max(20, Math.min(80, Math.abs(Math.cos((lat * Math.PI) / 180)) * 90 + 20));
-      const tx0 = Math.floor(((lon - 180 + 180) / 360) * nTiles) - 1;
-      const tx1 = tx0 + 2;
-      const ty0 = Math.floor(((90 - Math.min(85, lat + spanLat)) / 180) * nTiles);
-      const ty1 = Math.floor(((90 - Math.max(-85, lat - spanLat)) / 180) * nTiles);
-      for (let ty = Math.max(0, ty0); ty <= Math.min(nTiles - 1, ty1); ty++) {
-        for (let tx = Math.max(0, tx0); tx <= Math.min(nTiles - 1, tx1); tx++) list.push([tx, ty]);
-      }
+      const spanLat = Math.max(25, Math.min(80, 90 - Math.abs(view.centerLat) * 0.5));
+      const spanLon = Math.max(25, Math.min(180, 100 / Math.max(0.2, Math.cos((view.centerLat * Math.PI) / 180))));
+      lon0 = view.centerLon - spanLon;
+      lon1 = view.centerLon + spanLon;
+      lat0 = Math.max(-85, view.centerLat - spanLat);
+      lat1 = Math.min(85, view.centerLat + spanLat);
     } else {
       const rect = this.viewRect(view);
-      const lon0 = Math.max(-180, rect[0]);
-      const lon1 = Math.min(180, rect[2]);
-      const y0 = mercY(Math.max(-MAX_MERC_LAT, view.center[1] - (this.height / 2) / view.scale));
-      const y1 = mercY(Math.min(MAX_MERC_LAT, view.center[1] + (this.height / 2) / view.scale));
-      const toT = (yy) => ((180 - yy) / 360) * nTiles;
-      const tx0 = Math.floor(((lon0 + 180) / 360) * nTiles);
-      const tx1 = Math.floor(((lon1 + 180) / 360) * nTiles);
-      const ty0 = Math.floor(toT(y1));
-      const ty1 = Math.floor(toT(y0));
-      list = [];
-      for (let ty = Math.max(0, ty0); ty <= Math.min(nTiles - 1, ty1); ty++) {
-        for (let tx = Math.max(0, tx0); tx <= Math.min(nTiles - 1, tx1); tx++) list.push([tx, ty]);
-      }
+      const a = fromWorld(view.proj, rect[0], rect[1]);
+      const b = fromWorld(view.proj, rect[2], rect[3]);
+      lon0 = Math.min(a[0], b[0]);
+      lon1 = Math.max(a[0], b[0]);
+      lat0 = Math.min(a[1], b[1]);
+      lat1 = Math.max(a[1], b[1]);
     }
-    if (list.length > 400) list = list.slice(0, 400);
+    lat0 = Math.max(-MAX_MERC_LAT, lat0);
+    lat1 = Math.min(MAX_MERC_LAT, lat1);
+    lon0 = Math.max(-180, lon0);
+    lon1 = Math.min(180, lon1);
+    if (!(lon1 > lon0) || !(lat1 > lat0)) return;
+
+    const tx0 = Math.floor(((lon0 + 180) / 360) * nTiles);
+    const tx1 = Math.floor(((lon1 + 180) / 360) * nTiles);
+    const tLat = (lat) => ((180 - mercY(lat)) / 360) * nTiles;
+    const ty0 = Math.floor(tLat(lat1));
+    const ty1 = Math.floor(tLat(lat0));
+    const list = [];
+    for (let ty = Math.max(0, ty0); ty <= Math.min(nTiles - 1, ty1); ty++) {
+      for (let tx = Math.max(0, tx0); tx <= Math.min(nTiles - 1, tx1); tx++) list.push([tx, ty]);
+    }
+    if (list.length > 320) list = list.slice(0, 320);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
