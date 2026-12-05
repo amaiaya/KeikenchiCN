@@ -207,10 +207,12 @@ export class Model {
       if (eff[i] < node.label) node.label = eff[i];
       node.count += counts[i];
       const b = ds.bboxes;
-      if (b[i * 4] < node.bbox[0]) node.bbox[0] = b[i * 4];
-      if (b[i * 4 + 1] < node.bbox[1]) node.bbox[1] = b[i * 4 + 1];
-      if (b[i * 4 + 2] > node.bbox[2]) node.bbox[2] = b[i * 4 + 2];
-      if (b[i * 4 + 3] > node.bbox[3]) node.bbox[3] = b[i * 4 + 3];
+      if (b) {
+        if (b[i * 4] < node.bbox[0]) node.bbox[0] = b[i * 4];
+        if (b[i * 4 + 1] < node.bbox[1]) node.bbox[1] = b[i * 4 + 1];
+        if (b[i * 4 + 2] > node.bbox[2]) node.bbox[2] = b[i * 4 + 2];
+        if (b[i * 4 + 3] > node.bbox[3]) node.bbox[3] = b[i * 4 + 3];
+      }
     }
     for (const node of map.values()) {
       node.ownLabel = this.labelStore.get(this.date).has(node.path)
