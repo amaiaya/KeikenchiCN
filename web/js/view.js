@@ -202,47 +202,89 @@ export class View {
   // ------------------------------------------------------------------
   attach(interactions) {
     const canvas = this.canvas;
+    const pointers = new Map();      // pointerId -> 当前位置
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
     let moved = 0;
+    let pinch = null;                // { dist, midX, midY }
+
+    const twoFingers = () => {
+      const pts = [...pointers.values()];
+      if (pts.length < 2) return null;
+      const [a, b] = pts;
+      return {
+        dist: Math.hypot(a.x - b.x, a.y - b.y),
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+      };
+    };
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      dragging = true;
-      moved = 0;
-      lastX = e.offsetX;
-      lastY = e.offsetY;
-      canvas.setPointerCapture(e.pointerId);
-      canvas.style.cursor = 'grabbing';
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      if (pointers.size === 1) {
+        dragging = true;
+        moved = 0;
+        lastX = e.offsetX;
+        lastY = e.offsetY;
+        canvas.style.cursor = 'grabbing';
+      } else {
+        // 手指数量变化时重置捏合基准，避免跳变
+        pinch = twoFingers();
+        moved += 10;
+      }
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      const x = e.offsetX;
-      const y = e.offsetY;
+      if (!pointers.has(e.pointerId)) {
+        this.onHover?.(e.offsetX, e.offsetY);
+        return;
+      }
+      pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+
+      if (pointers.size >= 2) {
+        const now = twoFingers();
+        if (now && pinch && pinch.dist > 4 && now.dist > 4) {
+          // 双指：先按距离比缩放（以中点为锚），再按中点位移平移
+          this.zoomBy(Math.log2(now.dist / pinch.dist), now.midX, now.midY);
+          this.panBy(now.midX - pinch.midX, now.midY - pinch.midY);
+        }
+        pinch = now;
+        moved += 10;
+        return;
+      }
+
       if (dragging) {
-        const dx = x - lastX;
-        const dy = y - lastY;
+        const dx = e.offsetX - lastX;
+        const dy = e.offsetY - lastY;
         moved += Math.abs(dx) + Math.abs(dy);
-        lastX = x;
-        lastY = y;
+        lastX = e.offsetX;
+        lastY = e.offsetY;
         this.panBy(dx, dy);
         return;
       }
-      this.onHover?.(x, y);
+      this.onHover?.(e.offsetX, e.offsetY);
     });
 
-    canvas.addEventListener('pointerup', (e) => {
-      if (!dragging) return;
-      dragging = false;
-      canvas.releasePointerCapture(e.pointerId);
-      canvas.style.cursor = '';
-      if (moved < 4) this.onSelect?.(e.offsetX, e.offsetY);
-    });
-
-    canvas.addEventListener('pointerleave', () => {
-      this.onHover?.(-1, -1);
-    });
+    const release = (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      try { canvas.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      if (pointers.size < 2) pinch = null;
+      if (pointers.size === 0) {
+        dragging = false;
+        canvas.style.cursor = '';
+        if (moved < 4) this.onSelect?.(e.offsetX, e.offsetY);
+      } else {
+        const p = [...pointers.values()][0];
+        lastX = p.x;
+        lastY = p.y;
+      }
+    };
+    canvas.addEventListener('pointerup', release);
+    canvas.addEventListener('pointercancel', release);
 
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
