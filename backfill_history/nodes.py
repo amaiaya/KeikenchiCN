@@ -33,12 +33,17 @@ NODES = [
     ("20260608", "/land-sea.fwdb/Snapshots/2026/06 JUN/VicSS-20260608T010308+0800.fwss"),
     # 已有节点（不重写 CSV，只用来算 firstSeen）
     ("20260614", "/land-sea.fwdb/Snapshots/2026/06 JUN/Snapshot-20260613T202007+0800.fwss"),
+    ("20260620", "/land-sea.fwdb/Snapshots/2026/06 JUN/VicSS-20260620T214811+0800.fwss"),
     ("20260714", "/land-sea.fwdb/Snapshots/2026/07 JUL/Snapshot-20260714T093337+0800.fwss"),
     ("20260728", "/land-sea.fwdb/Snapshots/2026/07 JUL/Snapshot-20260728T165553+0800.fwss"),
     ("20260919", "/land-sea.fwdb/Snapshots/2026/09 SEP/VicSS-20260919T224821+0800.fwss"),
+    ("20260927", "/land-sea.fwdb/Snapshots/2026/09 SEP/VicSS-20260927T185136+0800.fwss"),
     ("20261009", "/land-sea.fwdb/Snapshots/2026/10 OCT/Snapshot-20261009T211416+0800.fwss"),
     ("20261116", "/land-sea.fwdb/Snapshots/2026/11 NOV/Snapshot-20261116T130034+0800.fwss"),
+    ("20261123", "/land-sea.fwdb/Snapshots/2026/11 NOV/VicSS-20261123T215932+0800.fwss"),
 ]
 
-EXISTING = {"20260614", "20260714", "20260728", "20260919", "20261009", "20261116"}
+# 这些日期的历史 CSV/标签本来就存在，回溯脚本不再重写
+EXISTING = {"20260614", "20260714", "20260728", "20260919", "20261009", "20261116",
+            "20260620", "20260927", "20261123"}
 BACKFILL = [n for n in NODES if n[0] not in EXISTING]

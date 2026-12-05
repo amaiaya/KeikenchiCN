@@ -25,7 +25,8 @@ import build_data as bd   # noqa: E402
 CACHE = HERE / "cache"
 LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
 LABEL_KEY = ["lived", "stayed", "visited", "alighted", "passed"]
-BASE_LABEL_JSON = ROOT / "add_labels" / "add_label_list_fullname_20260614.json"
+BASE_DATES = [p.stem.replace("add_label_list_fullname_", "")
+              for p in sorted((ROOT / "add_labels").glob("add_label_list_fullname_*.json"))]
 RESOLVE = ROOT / "add_labels" / "resolve_full_names.py"
 
 # 这些是「比现存快照更古老」的手工标签，所有历史节点都必须保留
@@ -43,23 +44,37 @@ def forced_labels():
     return out
 
 
+def base_labels_for(date: str):
+    """找一个基准标签集：优先用比它早的最近一期，没有就用最早的一期。"""
+    existing = [d for d in BASE_DATES if d in {x for x, _ in nodes.NODES}]
+    earlier = [d for d in existing if d < date]
+    pick = earlier[-1] if earlier else (existing[0] if existing else "20260614")
+    path = ROOT / "add_labels" / f"add_label_list_fullname_{pick}.json"
+    return json.loads(path.read_text(encoding="utf-8")), pick
+
+
 def main():
     region_paths = (CACHE / "leaf_paths.txt").read_text(encoding="utf-8").splitlines()
-    base = json.loads(BASE_LABEL_JSON.read_text(encoding="utf-8"))
+    base = None
     forced = forced_labels()
     print("强制保留：", {k: len(v) for k, v in forced.items()})
 
-    # 每个区域 -> 标签文案（显式标签优先）
-    explicit = {}
-    for key, cn in zip(LABEL_KEY, LABEL_CN):
-        for path in base.get(key, []):
-            explicit.setdefault(path, cn)
-    for key, cn in zip(LABEL_KEY, LABEL_CN):
-        for path in forced.get(key, []):
-            explicit.setdefault(path, cn)
+    # 每个区域 -> 标签文案（显式标签优先）；基准标签按日期在循环里取
 
-    for date, _path in nodes.BACKFILL:
-        counts_full = np.load(CACHE / f"counts_{date}.npy")
+    targets = [d for d, _ in nodes.BACKFILL]
+    if len(sys.argv) > 1:
+        targets = sys.argv[1:]
+    for date in targets:
+        counts_file = CACHE / f"counts_{date}.npy"
+        if not counts_file.exists():
+            print(f"  {date}: 还没有点数统计，跳过")
+            continue
+        counts_full = np.load(counts_file)
+        base, base_date = base_labels_for(date)
+        # 基准日期里「有标签但没有轨迹点」的区域（点被擦过/点数极少），在更早的日期也照样保留，
+        # 否则这些标签会在回溯时被误删
+        base_counts_file = CACHE / f"counts_{base_date}.npy"
+        base_has_point = (np.load(base_counts_file) > 0) if base_counts_file.exists() else None
         has_point = counts_full > 0
 
         index_of = {p: i for i, p in enumerate(region_paths)}
@@ -68,7 +83,9 @@ def main():
         for key in LABEL_KEY:
             for path in base.get(key, []):
                 i = index_of.get(path)
-                if i is not None and has_point[i]:
+                if i is None:
+                    continue
+                if has_point[i] or (base_has_point is not None and not base_has_point[i]):
                     labels[key].append(path)
         # 手工追加的历史标签：所有节点都保留
         for key in LABEL_KEY:
