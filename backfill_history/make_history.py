@@ -18,7 +18,9 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
-import nodes  # noqa: E402
+sys.path.insert(0, str(ROOT / "web"))
+import nodes          # noqa: E402
+import build_data as bd   # noqa: E402
 
 CACHE = HERE / "cache"
 LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
@@ -74,25 +76,35 @@ def main():
                 if path not in labels[key]:
                     labels[key].append(path)
 
-        label_of = {}
+        # 用与网页/保存接口一致的「分词子集匹配」把标签落到区域上
+        entries = []
         for key, cn in zip(LABEL_KEY, LABEL_CN):
-            for path in labels[key]:
-                label_of.setdefault(path, cn)
+            for name in labels[key]:
+                entries.append((tuple(name.split()), bd.LABEL_ORDER.index(key)))
+        all_paths = region_paths
+        index_of = {p: i for i, p in enumerate(all_paths)}
+        per_region = bd.effective_labels(entries, all_paths, index_of)
+        label_of = {}
+        for i, lab in enumerate(per_region):
+            if lab < 5:
+                label_of[all_paths[i]] = [bd.LABEL_CN[k] for k in bd.LABEL_ORDER][lab]
 
+        # 与 serve.py 的写法保持一致：有标签、或有轨迹点的区域都写一行
         rows = []
         for i, path in enumerate(region_paths):
-            if not has_point[i]:
+            lab = label_of.get(path)
+            if lab is None and not has_point[i]:
                 continue
-            rows.append((path, int(counts_full[i]), label_of.get(path, "通過")))
+            rows.append((path, int(counts_full[i]), lab or "通過"))
         rows.sort(key=lambda r: r[0])
 
         out_csv = ROOT / "history" / f"经过县区名_base-WGS_path-WGS_{date}.csv"
         with out_csv.open("w", encoding="utf-8", newline="") as fh:
-            w = csv.writer(fh)
+            w = csv.writer(fh, lineterminator="\n")
             w.writerow(["name", "count", "label"])
             for path, cnt, lab in rows:
                 # 与已有 CSV 保持一致：点数是 1/10 抽样统计
-                w.writerow([path, max(1, round(cnt / 10)), lab])
+                w.writerow([path, max(1, round(cnt / 10)) if cnt > 0 else 0, lab])
 
         out_json = ROOT / "add_labels" / f"add_label_list_fullname_{date}.json"
         out_json.write_text(json.dumps(labels, ensure_ascii=False, indent=4), encoding="utf-8")
