@@ -243,75 +243,6 @@ function lowerBound(arr, value) {
   return lo;
 }
 
-/** 环的有向面积（只用来比较大小和判方向） */
-function ringArea(points) {
-  let a = 0;
-  const n = points.length / 2;
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    a += points[i * 2] * points[j * 2 + 1] - points[j * 2] * points[i * 2 + 1];
-  }
-  return a / 2;
-}
-
-/**
- * 把同一区域的若干环分成「外环 + 各自的洞」。
- * 边界数据里，飞地（如加格达奇区之于鄂伦春自治旗）会写成一条被外环包住的内环，
- * 必须当洞处理，否则整块飞地会被这个区域填满。
- * 注意：数据里有大量近乎退化的细小环，判定洞时要排除它们（面积要明显更小 + 整环在内）。
- */
-function splitOuterAndHoles(rings) {
-  // 丢掉面积几乎为 0 的退化环，它们既画不出来，也会干扰内外判定
-  const valid = rings.filter((ring) => Math.abs(ringArea(ring)) > 1e-10);
-  const n = valid.length;
-  if (!n) return [];
-  if (n === 1) return [{ outer: valid[0], holes: [] }];
-
-  // 打包时用 shapely 合并过（只有最细一级），方向可信：外环正、洞负。
-  // 没有负环时就全部当外环——不要再用逐点包含检测去猜，
-  // 那是 O(环数² × 采样点 × 环长)，拖动时每帧重建会把主线程拖死。
-  const info = valid.map((ring) => {
-    const area = ringArea(ring);
-    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-    for (let i = 0; i < ring.length; i += 2) {
-      const x = ring[i];
-      const y = ring[i + 1];
-      if (x < minx) minx = x;
-      if (x > maxx) maxx = x;
-      if (y < miny) miny = y;
-      if (y > maxy) maxy = y;
-    }
-    return { ring, area, minx, miny, maxx, maxy };
-  });
-  const hasHoles = info.some((it) => it.area < 0);
-  if (!hasHoles) return info.map((it) => ({ outer: it.ring, holes: [] }));
-
-  // 洞：挂到「包围盒包含它、且面积最小」的外环上（只用 bbox，O(环数²) 次常数比较）
-  const parent = new Array(n).fill(-1);
-  for (let i = 0; i < n; i++) {
-    if (info[i].area >= 0) continue;
-    const b = info[i];
-    let best = -1;
-    let bestArea = Infinity;
-    for (let j = 0; j < n; j++) {
-      const o = info[j];
-      if (j === i || o.area < 0) continue;
-      if (o.minx > b.minx || o.maxx < b.maxx || o.miny > b.miny || o.maxy < b.maxy) continue;
-      if (o.area < bestArea) { bestArea = o.area; best = j; }
-    }
-    parent[i] = best;
-  }
-
-  const groups = [];
-  for (let i = 0; i < n; i++) {
-    if (info[i].area < 0) continue;   // 洞不作为独立区域
-    const holes = [];
-    for (let j = 0; j < n; j++) if (parent[j] === i) holes.push(valid[j]);
-    groups.push({ outer: valid[i], holes });
-  }
-  return groups;
-}
-
 export class MapRenderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -524,18 +455,19 @@ export class MapRenderer {
 
   shouldRebuild(view) {
     if (view.proj === 'globe') {
-      return this.builtKey !== `globe|${Math.round(Math.log2(view.scale) * 6)}`;
+      return this.builtKey !== `globe|${Math.round(Math.log2(view.scale) * 4)}`;
     }
     const rect = this.viewRect(view);
-    const key = `${view.proj}|${Math.round(Math.log2(view.scale) * 6)}`;
+    const key = `${view.proj}|${Math.round(Math.log2(view.scale) * 4)}`;
     if (key !== this.builtKey) return true;
     if (!this.builtRect) return true;
     const b = this.builtRect;
     // 视野接近已构建范围边界时重建
     const w = b[2] - b[0];
     const h = b[3] - b[1];
-    return rect[0] < b[0] + w * 0.12 || rect[2] > b[2] - w * 0.12
-        || rect[1] < b[1] + h * 0.12 || rect[3] > b[3] - h * 0.12;
+    // 只有视野逼近预构建范围的边缘才重建：阈值越大，拖动时重建次数越少
+    return rect[0] < b[0] + w * 0.3 || rect[2] > b[2] - w * 0.3
+        || rect[1] < b[1] + h * 0.3 || rect[3] > b[3] - h * 0.3;
   }
 
   rebuild(view) {
@@ -547,10 +479,10 @@ export class MapRenderer {
       const w = rect[2] - rect[0];
       const h = rect[3] - rect[1];
       // 先在世界坐标里留出 50% 余量，再换算回经纬度供包围盒裁剪使用
-      const x0 = rect[0] - w * 0.5;
-      const x1 = rect[2] + w * 0.5;
-      const y0 = rect[1] - h * 0.5;
-      const y1 = rect[3] + h * 0.5;
+      const x0 = rect[0] - w * 0.6;
+      const x1 = rect[2] + w * 0.6;
+      const y0 = rect[1] - h * 0.6;
+      const y1 = rect[3] + h * 0.6;
       const corners = [fromWorld(view.proj, x0, y0), fromWorld(view.proj, x1, y0),
                        fromWorld(view.proj, x0, y1), fromWorld(view.proj, x1, y1)];
       buildRect = [
@@ -570,8 +502,8 @@ export class MapRenderer {
       this.buildMesh(ds, mesh, tol, buildRect, display);
     }
     this.builtKey = view.proj === 'globe'
-      ? `globe|${Math.round(Math.log2(view.scale) * 6)}`
-      : `${view.proj}|${Math.round(Math.log2(view.scale) * 6)}`;
+      ? `globe|${Math.round(Math.log2(view.scale) * 4)}`
+      : `${view.proj}|${Math.round(Math.log2(view.scale) * 4)}`;
     this.builtRect = rect;
   }
 
@@ -581,6 +513,9 @@ export class MapRenderer {
     const bboxes = display.bboxes;
     if (!ds.ringCache) ds.ringCache = new Map();
 
+    const ringParent = display.geo.ringParent;
+    const verts = [];
+    const segs = [];
     const idxs = [];
     if (buildRect && lon.length) {
       const [x0, y0, x1, y1] = buildRect;
@@ -593,22 +528,38 @@ export class MapRenderer {
       for (let i = 0; i < nRegions; i++) idxs.push(i);
     }
 
-    const verts = [];
-    const segs = [];
-    const cache = ds.ringCache;
     for (const ri of idxs) {
       const rs = regionRingStart[ri];
       const re = regionRingStart[ri + 1];
       const gid = ds.idOffset + ri;
       const rings = [];
+      const ringIdx = [];
       for (let r = rs; r < re; r++) {
         const pts = this.ringPoints(display, r, tol);
-        if (pts && pts.length >= 6) rings.push(pts);
+        if (pts && pts.length >= 6) { rings.push(pts); ringIdx.push(r); }
       }
       if (!rings.length) continue;
 
+      // 外环 + 洞：从属关系在构建时就算好了（-1 = 外环）
+      const groups = [];
+      const groupOf = new Map();
+      for (let i = 0; i < rings.length; i++) {
+        const parent = ringParent ? ringParent[ringIdx[i]] : -1;
+        if (parent >= 0) continue;
+        const group = { outer: rings[i], holes: [] };
+        groupOf.set(ringIdx[i], group);
+        groups.push(group);
+      }
+      for (let i = 0; i < rings.length; i++) {
+        const parent = ringParent ? ringParent[ringIdx[i]] : -1;
+        if (parent < 0) continue;
+        const group = groupOf.get(parent);
+        if (group) group.holes.push(rings[i]);
+        else groups.push({ outer: rings[i], holes: [] });   // 外环被抽稀丢掉时退化成独立区域
+      }
+
       // 外环 + 洞：earcut 需要把洞的起点下标单独传给 holeIndices
-      for (const group of splitOuterAndHoles(rings)) {
+      for (const group of groups) {
         const data = group.outer.slice();
         const holeIndices = [];
         for (const hole of group.holes) {

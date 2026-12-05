@@ -5,6 +5,7 @@
  *   magic(4) version(1) nRegions(u32) nRings(u32) nPoints(u32)
  *   regionRingStart[nRegions+1] u32
  *   ringPointStart[nRings+1]   u32
+ *   ringParent[nRings]          i32（版本 2 起；-1 = 外环，否则是所属外环的全局下标）
  *   lon varint 流（每环首点绝对值，其余为与前一点的差）
  *   lat varint 流（同上）
  *
@@ -55,6 +56,7 @@ export async function loadGeometry(url) {
   if (!(bytes[0] === 0x4b && bytes[1] === 0x5a && bytes[2] === 0x47 && bytes[3] === 0x4c)) {
     throw new Error(`${url} 不是合法的边界数据`);
   }
+  const version = bytes[4];
   const nRegions = view.getUint32(5, true);
   const nRings = view.getUint32(9, true);
   const nPoints = view.getUint32(13, true);
@@ -64,6 +66,13 @@ export async function loadGeometry(url) {
   for (let i = 0; i <= nRegions; i++, p += 4) regionRingStart[i] = view.getUint32(p, true);
   const ringPointStart = new Uint32Array(nRings + 1);
   for (let i = 0; i <= nRings; i++, p += 4) ringPointStart[i] = view.getUint32(p, true);
+
+  // 版本 2 起带环的从属关系：构建时算好，前端不用再判断谁是洞
+  let ringParent = null;
+  if (version >= 2) {
+    ringParent = new Int32Array(nRings);
+    for (let i = 0; i < nRings; i++, p += 4) ringParent[i] = view.getInt32(p, true);
+  }
 
   const dlon = new Int32Array(nPoints);
   const dlat = new Int32Array(nPoints);
@@ -84,7 +93,7 @@ export async function loadGeometry(url) {
       lat[i] = y / SCALE;
     }
   }
-  return { nRegions, nRings, nPoints, regionRingStart, ringPointStart, lon, lat };
+  return { version, nRegions, nRings, nPoints, regionRingStart, ringPointStart, ringParent, lon, lat };
 }
 
 /** 解码轨迹点，返回 { count, lon: Float32Array, lat: Float32Array } */

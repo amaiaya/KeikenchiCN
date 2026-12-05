@@ -132,7 +132,7 @@ def parse_rings(polygon: str) -> list[list[tuple[int, int]]]:
     return rings
 
 
-def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, int]]]:
+def normalize_rings(rings: list[list[tuple[int, int]]]) -> tuple[list[list[tuple[int, int]]], list[int]]:
     """把同一区域的多个环合并成正确的「外环 + 洞」。
 
     边界数据里有些区域被飞地切成两半（如鄂伦春自治旗之于加格达奇区），
@@ -141,7 +141,7 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, 
     前端据此区分。
     """
     if len(rings) <= 1:
-        return rings
+        return rings, [-1] * len(rings)
     polys = []
     for ring in rings:
         try:
@@ -154,11 +154,11 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, 
             continue
         polys.append(poly)
     if not polys:
-        return rings
+        return rings, [-1] * len(rings)
     try:
         merged = unary_union(polys)
     except Exception:
-        return rings
+        return rings, [-1] * len(rings)
 
     parts = []
     stack = [merged]
@@ -169,9 +169,10 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, 
         elif hasattr(geom, "geoms"):
             stack.extend(geom.geoms)
     if not parts:
-        return rings
+        return rings, [-1] * len(rings)
 
     out: list[list[tuple[int, int]]] = []
+    parents: list[int] = []
 
     def shoelace(pts) -> float:
         total = 0.0
@@ -182,20 +183,27 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, 
             total += x0 * y1 - x1 * y0
         return total / 2
 
-    def add(coords, want_positive: bool):
+    def add(coords, want_positive: bool) -> bool:
         pts = [(int(round(x * SCALE)), int(round(y * SCALE))) for x, y in coords]
         if len(pts) < 3:
-            return
-        # 统一方向：外环正向、洞反向（前端据此区分）
+            return False
+        # 统一方向：外环正向、洞反向
         if (shoelace(pts) > 0) != want_positive:
             pts.reverse()
         out.append(pts)
+        return True
 
     for poly in parts:
-        add(poly.exterior.coords, True)
+        if not add(poly.exterior.coords, True):
+            continue
+        outer_idx = len(out) - 1
+        parents.append(-1)
         for interior in poly.interiors:
-            add(interior.coords, False)
-    return out or rings
+            if add(interior.coords, False):
+                parents.append(outer_idx)   # 洞挂在它的外环上（区域内下标）
+    if not out:
+        return rings, [-1] * len(rings)
+    return out, parents
 
 
 def read_dataset_rows(path: Path) -> tuple[list[dict], int]:
@@ -383,16 +391,21 @@ ANCHOR_OVERRIDES = {
 # 边界几何打包
 # ---------------------------------------------------------------------------
 def build_geometry(entries: list[dict]) -> tuple[bytes, dict]:
-    """entries: 每行一个行政区（含 rings）。返回二进制内容与统计。"""
+    """entries: 每行一个行政区（含 rings，可选 parents）。返回二进制内容与统计。"""
     region_ring_start = [0]
     ring_point_start = [0]
+    ring_parent: list[int] = []
     lon_buf = bytearray()
     lat_buf = bytearray()
     n_points = 0
     n_rings = 0
     for entry in entries:
-        for ring in entry["rings"]:
+        parents = entry.get("parents") or [-1] * len(entry["rings"])
+        for ring_index, ring in enumerate(entry["rings"]):
             n_rings += 1
+            # 洞记录它所属外环在「本区域」内的下标，-1 表示外环
+            local = parents[ring_index] if ring_index < len(parents) else -1
+            ring_parent.append(region_ring_start[-1] + local if local >= 0 else -1)
             ring_point_start.append(ring_point_start[-1] + len(ring))
             prev_x = prev_y = 0
             for i, (x, y) in enumerate(ring):
@@ -408,10 +421,12 @@ def build_geometry(entries: list[dict]) -> tuple[bytes, dict]:
 
     n_regions = len(entries)
     header = bytearray()
-    header += b"KZGL" + bytes([1])
+    header += b"KZGL" + bytes([2])
     header += struct.pack("<III", n_regions, n_rings, n_points)
     header += struct.pack(f"<{n_regions + 1}I", *region_ring_start)
     header += struct.pack(f"<{n_rings + 1}I", *ring_point_start)
+    # 每个洞所属外环的全局下标（-1 = 外环）。构建时算好，前端不用再判断。
+    header += struct.pack(f"<{n_rings}i", *ring_parent)
     raw = bytes(header) + bytes(lon_buf) + bytes(lat_buf)
     return raw, {"regions": n_regions, "rings": n_rings, "points": n_points}
 
@@ -432,7 +447,7 @@ def pack_dataset(spec: dict) -> dict:
         # 归并后的环（合并接缝、飞地变洞）只用于最细一级：
         # 粗层级靠有向边抵消来拼接，要求相邻区域共享边的顶点完全一致，
         # 而归并会重排这些顶点，所以拼接必须用原始环。
-        rings = normalize_rings(raw_rings)
+        rings, ring_parents = normalize_rings(raw_rings)
         if not rings:
             continue
         for ring in rings:
@@ -443,7 +458,7 @@ def pack_dataset(spec: dict) -> dict:
                 if lon > bbox[2]: bbox[2] = lon
                 if lat > bbox[3]: bbox[3] = lat
         entries.append({"path": row["path"], "rings": raw_rings,
-                        "fill_rings": rings})
+                        "fill_rings": rings, "fill_parents": ring_parents})
 
     if not entries:
         print(f"  ! 跳过 {spec['id']}：没有解析到多边形")
@@ -466,25 +481,37 @@ def pack_dataset(spec: dict) -> dict:
         used += 1
         # 同一路径下的多块（例如把若干多边形块拆成多行）合并成一块
         rings_list = []
+        parents_list = []
         for key, ids in nodes:
             if len(ids) == 1:
                 entry = entries[ids[0]]
-                rings_list.append((key, entry["fill_rings"] if lspec == "leaf" else entry["rings"]))
+                if lspec == "leaf":
+                    rings_list.append((key, entry["fill_rings"]))
+                    parents_list.append(entry["fill_parents"])
+                else:
+                    rings_list.append((key, entry["rings"]))
+                    parents_list.append([-1] * len(entry["rings"]))
                 continue
             merged = dissolve_children([entries[i]["rings"] for i in ids])
             if merged:
                 rings_list.append((key, merged))
+                parents_list.append(None)   # 归并后再算
             else:
                 for i in ids:
                     rings_list.append((entries[i]["path"], entries[i]["rings"]))
+                    parents_list.append([-1] * len(entries[i]["rings"]))
         geo_id = spec["id"] if lspec == "leaf" else f"{spec['id']}@L{idx}"
         # 写进 geo 的环统一做一次归并+定向：外环正、洞负。
         # 这一步只影响绘制（拼层级用的是上面的 rings_list，仍然是原始环），
         # 所以不会破坏「相邻共享边顶点一致」的前提。
         render_list = []
-        for key, rings in rings_list:
-            render_list.append((key, normalize_rings(rings)))
-        raw, stats = build_geometry([{"rings": rings} for _, rings in render_list])
+        for i, (key, rings) in enumerate(rings_list):
+            if parents_list[i] is None:
+                merged_rings, merged_parents = normalize_rings(rings)
+            else:
+                merged_rings, merged_parents = rings, parents_list[i]
+            render_list.append({"rings": merged_rings, "parents": merged_parents})
+        raw, stats = build_geometry(render_list)
         out_path = out_dir / f"{geo_id}.bin.gz"
         with gzip.open(out_path, "wb", compresslevel=6) as fh:
             fh.write(raw)
