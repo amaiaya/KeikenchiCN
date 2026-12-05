@@ -171,20 +171,25 @@ def write_csv(day, paths, labels, counts, root=False):
 
 
 def recompute_levels(day: str, manifest, dates):
-    """按某个日期的标签文件 + 轨迹点记录重算等级。"""
+    """按某个日期的标签文件 + 轨迹点记录重算等级（按地区分别统计）。"""
     paths, labels, _counts = labels_for_day(day, manifest)
 
-    counts = [0] * 6
-    jcounts = [0] * 6
-    for i, path in enumerate(paths):
-        lab = labels[i]
-        counts[lab] += 1
-        if path.startswith("日本 "):
-            jcounts[lab] += 1
-    world = [sum(WEIGHTS[i] * counts[i] for i in range(5))] + counts
-    japan = [sum(WEIGHTS[i] * jcounts[i] for i in range(5))] + jcounts
-    china = [a - b for a, b in zip(world, japan)]
-    return {"world": world, "china": china, "japan": japan}
+    def pack(counts):
+        return [sum(WEIGHTS[i] * counts[i] for i in range(5))] + counts
+
+    groups = {}
+    total = [0] * 6
+    offset = 0
+    for ds in manifest["datasets"]:
+        n = len(ds["paths"])
+        counts = [0] * 6
+        for lab in labels[offset:offset + n]:
+            counts[lab] += 1
+        groups[ds["name"]] = pack(counts)
+        for i in range(6):
+            total[i] += counts[i]
+        offset += n
+    return {"world": pack(total), "groups": groups}
 
 
 def update_total_level(days):
@@ -196,7 +201,8 @@ def update_total_level(days):
     for day, levels in days.items():
         if levels is None:
             continue
-        by_date[int(day)] = {"date": int(day), **levels}
+        groups = {k: v for k, v in levels.get("groups", {}).items() if v and v[0] > 0}
+        by_date[int(day)] = {"date": int(day), "world": levels["world"], "groups": groups}
         changed = True
     if not changed:
         return None

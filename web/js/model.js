@@ -340,24 +340,22 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
+  /** 世界等级 = 各地区之和；各地区分别统计，不再用「世界 - 日本」倒推 */
   computeLevels(date = this.date) {
-    const counts = [0, 0, 0, 0, 0, 0];
-    const jcounts = [0, 0, 0, 0, 0, 0];
     const eff = this.ensureEffective(date);
+    const pack = (a) => [WEIGHTS.reduce((s, w, i) => s + w * a[i], 0), ...a];
+    const groups = {};
+    const total = [0, 0, 0, 0, 0, 0];
     for (const ds of this.datasets) {
       if (!ds.counted) continue;
       const arr = eff.get(ds.id);
       if (!arr) continue;
-      for (let i = 0; i < ds.regions; i++) {
-        counts[arr[i]] += 1;
-        if (ds.id === 'japan') jcounts[arr[i]] += 1;
-      }
+      const counts = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < ds.regions; i++) counts[arr[i]] += 1;
+      groups[ds.name] = pack(counts);
+      for (let i = 0; i < 6; i++) total[i] += counts[i];
     }
-    const pack = (a) => [WEIGHTS.reduce((s, w, i) => s + w * a[i], 0), ...a];
-    const world = pack(counts);
-    const japan = pack(jcounts);
-    const china = world.map((v, i) => v - japan[i]);
-    return { world, japan, china };
+    return { world: pack(total), groups };
   }
 
   /** 某天某个数据集的轨迹点（抽样计数，实际约 ×10） */
@@ -381,7 +379,9 @@ export class Model {
       date,
       ...this.computeLevels(date),
       points: this.totalPoints(date),
-      japanPoints: this.datasetPoints(this.byId.get('japan'), date),
+      pointsByGroup: Object.fromEntries(
+        this.datasets.map((ds) => [ds.name, this.datasetPoints(ds, date)]),
+      ),
       stored: this.manifest.levels?.[date] || null,
     }));
   }

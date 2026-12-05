@@ -544,17 +544,22 @@ def effective_labels(entries, paths, index_of):
     return out
 
 
-def compute_levels(labels, paths) -> dict:
-    counts = [0] * 6
-    jcounts = [0] * 6
-    for path, lab in zip(paths, labels):
-        counts[lab] += 1
-        if path.startswith("日本 "):
-            jcounts[lab] += 1
-    world = [sum(LEVEL_WEIGHTS[i] * counts[i] for i in range(5))] + counts
-    japan = [sum(LEVEL_WEIGHTS[i] * jcounts[i] for i in range(5))] + jcounts
-    china = [a - b for a, b in zip(world, japan)]
-    return {"world": world, "china": china, "japan": japan}
+def pack_counts(counts) -> list[int]:
+    return [sum(LEVEL_WEIGHTS[i] * counts[i] for i in range(5))] + list(counts)
+
+
+def compute_levels(labels, ranges) -> dict:
+    """按数据集分别统计等级；世界 = 各地区之和，不再用「世界 - 日本」倒推。"""
+    groups = {}
+    total = [0] * 6
+    for name, start, end in ranges:
+        counts = [0] * 6
+        for lab in labels[start:end]:
+            counts[lab] += 1
+        groups[name] = pack_counts(counts)
+        for i in range(6):
+            total[i] += counts[i]
+    return {"world": pack_counts(total), "groups": groups}
 
 
 HISTORY_RE = re.compile(r"经过县区名_base-WGS_path-WGS_(\d{8})\.csv$")
@@ -564,6 +569,14 @@ def build_dates(datasets, all_paths) -> dict:
     index_of = {}
     for i, path in enumerate(all_paths):
         index_of.setdefault(path, i)
+
+    # 每个数据集在 all_paths 里的区间，用来分组统计等级
+    ranges = []
+    offset = 0
+    for ds in datasets:
+        n = len(ds["paths"])
+        ranges.append((ds["name"], offset, offset + n))
+        offset += n
 
     # token -> 候选路径列表，用来快速判断标签条目是否能匹配到区域
     token_paths = defaultdict(list)
@@ -635,7 +648,7 @@ def build_dates(datasets, all_paths) -> dict:
             if LABEL_ORDER[labels[index_of[name]]] != want:
                 mismatch += 1
 
-        levels = compute_levels(labels, all_paths)
+        levels = compute_levels(labels, ranges)
         result[date] = {
             "entries": entries,
             "orphans": orphans,
@@ -655,13 +668,18 @@ def sync_total_level(dates: dict, write: bool = False) -> list[dict]:
         old = json.loads(path.read_text(encoding="utf-8"))
     old_by_date = {int(item["date"]): item for item in old}
 
+    def only_visited(groups):
+        return {k: v for k, v in (groups or {}).items() if v and v[0] > 0}
+
     new = []
     diffs = []
     for date, info in sorted(dates.items()):
-        entry = {"date": int(date), **info["levels"]}
+        entry = {"date": int(date), "world": info["levels"]["world"],
+                 "groups": only_visited(info["levels"]["groups"])}
         new.append(entry)
         prev = old_by_date.get(int(date))
-        if prev and (prev.get("world") != entry["world"] or prev.get("japan") != entry["japan"]):
+        if prev and (prev.get("world") != entry["world"]
+                     or only_visited(prev.get("groups")) != entry["groups"]):
             diffs.append((date, prev, entry))
 
     if old and len(old) != len(new):
@@ -725,9 +743,13 @@ def main() -> int:
     print("[4/4] 核对世界等级历史 ...")
     diffs = sync_total_level(dates, write=args.sync_levels)
     for date, before, after in diffs:
+        def g(entry, name):
+            return (entry.get("groups") or {}).get(name, [None])[0]
+        names = list(after["groups"].keys())
+        detail = "  ".join(f"{n} {g(before, n)} -> {g(after, n)}"
+                           for n in names if g(before, n) != g(after, n))
         print(f"  {date}: 世界 {before['world'][0]} -> {after['world'][0]}"
-              f"  日本 {before['japan'][0]} -> {after['japan'][0]}"
-              f"  中国 {before['china'][0]} -> {after['china'][0]}")
+              + (f"  {detail}" if detail else ""))
     if not diffs:
         print("  等级历史与 total_level.json 完全一致")
     elif not args.sync_levels:

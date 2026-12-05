@@ -593,7 +593,7 @@ async function doSave(mode) {
     dates,
     currentDate: state.model.date,
     syncLevels: el('save-levels').checked,
-    levels: state.model.levelSeries().map((s) => ({ date: s.date, world: s.world, japan: s.japan, china: s.china })),
+    levels: state.model.levelSeries().map((s) => ({ date: s.date, world: s.world, groups: s.groups })),
   };
 
   if (mode === 'download') {
@@ -839,26 +839,32 @@ function renderTimeline() {
   for (let i = curIdx - 1; i >= 0; i--) {
     if (series[i].points > 0 || series[i].world[0] > 0) { prevIdx = i; break; }
   }
-  const maxDecimals = (v) => (Math.abs(v) < 0.1 ? 2 : 1);
   const pctVsPrev = (now, before) => {
     if (prevIdx < 0 || !before) return '';
     const p = ((now - before) / before) * 100;
     const sign = p >= 0 ? '+' : '';
-    return ` (${sign}${p.toFixed(maxDecimals(p))}%)`;
+    return ` (${sign}${p.toFixed(Math.abs(p) < 0.1 ? 2 : 1)}%)`;
   };
   const base = prevIdx >= 0 ? series[prevIdx] : null;
-  const levelChina = cur.china[0];
-  const levelJapan = cur.japan[0];
-  const pointJapan = cur.japanPoints || 0;
-  const pointChina = Math.max(0, cur.points - pointJapan);
-  const wan = (v) => `${(v * 10 / 10000).toFixed(1)}万`;
+
+  // 世界 = 中国大陆 + 香港 + …：按左侧数据集顺序，只列出去过（非零）的地区
+  const levelParts = [];
+  const pointParts = [];
+  for (const ds of state.model.datasets) {
+    const arr = (cur.groups || {})[ds.name];
+    if (arr && arr[0] > 0) levelParts.push(`${ds.name} ${arr[0]}`);
+  }
+  for (const ds of state.model.datasets) {
+    const n = (cur.pointsByGroup || {})[ds.name] || 0;
+    if (n > 0) pointParts.push(`${ds.name} ${(n * 10 / 10000).toFixed(1)}万`);
+  }
   el('level-table').innerHTML =
     `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b>`
-    + ` = 中国 ${levelChina} + 日本 ${levelJapan}`
-    + `${pctVsPrev(cur.world[0], base ? base.world[0] : 0)}<br>`
-    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${wan(cur.points)}</b>`
-    + ` = 中国 ${wan(pointChina)} + 日本 ${wan(pointJapan)}`
-    + `${pctVsPrev(cur.points, base ? base.points : 0)}`;
+    + `${pctVsPrev(cur.world[0], base ? base.world[0] : 0)}`
+    + `<div class="level-breakdown">= ${levelParts.join(' + ')}</div>`
+    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b>`
+    + `${pctVsPrev(cur.points, base ? base.points : 0)}`
+    + `<div class="level-breakdown">= ${pointParts.join(' + ')}</div>`;
 
   // 与上一期对比
   const prev = series[curIdx - 1];
