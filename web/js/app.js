@@ -128,13 +128,26 @@ async function boot() {
   });
   view.onHover = handleHover;
   view.onSelect = handleSelect;
-  view.onChange = () => { state.needsRender = true; syncHash(); };
+  view.onChange = () => { markMoving(); syncHash(); };
   view._proj = { screenToLonLat };
 
   el('loading').classList.add('hide');
   updateAll();
   loop();
-  requestAnimationFrame(loop);
+}
+
+/** 拖动/缩放期间先画低精度轨迹点，停下来再补全，保证交互不卡 */
+let lowDetailTimer = 0;
+function markMoving() {
+  const renderer = state.renderer;
+  if (!renderer) { state.needsRender = true; return; }
+  if (!renderer.options.lowDetail) renderer.options.lowDetail = true;
+  state.needsRender = true;
+  clearTimeout(lowDetailTimer);
+  lowDetailTimer = setTimeout(() => {
+    renderer.options.lowDetail = false;
+    state.needsRender = true;
+  }, 180);
 }
 
 function setLoading(text) {

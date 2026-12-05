@@ -233,6 +233,16 @@ function simplify(points, tol) {
   return out.length >= 6 ? out : points;
 }
 
+function lowerBound(arr, value) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] < value) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 /** 环的有向面积（只用来比较大小和判方向） */
 function ringArea(points) {
   let a = 0;
@@ -458,7 +468,25 @@ export class MapRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     this.pointCount = points.count;
-    if (this.pointVao) { gl.deleteVertexArray(this.pointVao); this.pointVao = null; }
+
+    // 交互过程中的低精度副本（1/12）：只用于拖动/缩放时保持流畅，
+    // 停下来就换回全量，最终画面仍然是完整的 500 万点。
+    const stride = 12;
+    const coarse = new Float32Array(Math.ceil(points.count / stride) * 2);
+    let k = 0;
+    for (let i = 0; i < points.count; i += stride) {
+      coarse[k++] = data[i * 2];
+      coarse[k++] = data[i * 2 + 1];
+    }
+    if (this.coarseBuffer) gl.deleteBuffer(this.coarseBuffer);
+    this.coarseBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.coarseBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, coarse, gl.STATIC_DRAW);
+    this.coarseCount = k / 2;
+    for (const key of ['pointVao', 'pointVaoCoarse']) {
+      if (this[key]) { gl.deleteVertexArray(this[key]); this[key] = null; }
+    }
+    this.pointsLat = points.lat;
   }
 
   resize(width, height, dpr) {
@@ -929,16 +957,29 @@ export class MapRenderer {
       const grow = Math.min(3, 1 + Math.max(0, zoomLevel - 3) * 0.17);
       gl.uniform1f(pp.uniforms.uSize, this.options.pointSize * grow * this.dpr);
       gl.uniform4fv(pp.uniforms.uColor, this.options.pointColor);
-      if (!this.pointVao) {
-        this.pointVao = gl.createVertexArray();
-        gl.bindVertexArray(this.pointVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsBuffer);
+      const coarse = !!this.options.lowDetail && this.coarseCount;
+      const vaoKey = coarse ? 'pointVaoCoarse' : 'pointVao';
+      const buf = coarse ? this.coarseBuffer : this.pointsBuffer;
+      if (!this[vaoKey]) {
+        this[vaoKey] = gl.createVertexArray();
+        gl.bindVertexArray(this[vaoKey]);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
         gl.bindVertexArray(null);
       }
-      gl.bindVertexArray(this.pointVao);
-      gl.drawArrays(gl.POINTS, 0, this.pointCount);
+      let start = 0;
+      let count = coarse ? this.coarseCount : this.pointCount;
+      // 全量缓冲按纬度排过序：只画视野纬度区间内的那一段
+      if (!coarse && this.pointsLat && view.proj !== 'globe' && view.pickLat) {
+        const range = view.pickLat();
+        if (range) {
+          start = lowerBound(this.pointsLat, range[0]);
+          count = lowerBound(this.pointsLat, range[1]) - start;
+        }
+      }
+      gl.bindVertexArray(this[vaoKey]);
+      if (count > 0) gl.drawArrays(gl.POINTS, start, count);
       gl.bindVertexArray(null);
     }
   }

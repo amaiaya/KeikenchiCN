@@ -35,6 +35,18 @@ export class View {
     return toWorld(this.proj, this.centerLon, this.centerLat);
   }
 
+  /** 视野覆盖的纬度区间（带余量），用来只画可见范围内的轨迹点 */
+  pickLat() {
+    if (this.proj === 'globe') return null;
+    const top = screenToLonLat(this.view, this.width / 2, 0);
+    const bottom = screenToLonLat(this.view, this.width / 2, this.height);
+    if (!top || !bottom) return null;
+    const lo = Math.min(top[1], bottom[1]);
+    const hi = Math.max(top[1], bottom[1]);
+    const pad = Math.max(0.5, (hi - lo) * 0.3);
+    return [lo - pad, hi + pad];
+  }
+
   get view() {
     return {
       proj: this.proj,
