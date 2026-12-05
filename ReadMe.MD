@@ -38,6 +38,20 @@ python gen_vis_keikenchi_map.py --date YYYYMMDD
 
 历史结果可在保留旧 `loca` CSV 时执行 `python gen_vis_keikenchi_map.py --history`，结果写入 `history/`。
 
+
+# 交互版网页地图
+
+`web/` 下有一套可以在浏览器里缩放、切换投影、改标签的版本（含三维地球、OSM 底图、
+等级历史回溯和标签保存）。首次使用先生成数据再启动服务：
+
+```bash
+conda activate geo
+python web/build_data.py     # 把边界 / 轨迹点 / 标签打包成 web/data/，约 30 秒
+python web/serve.py          # 打开 http://127.0.0.1:8765
+```
+
+细节见 [web/README.md](./web/README.md)。
+
 # 参考
 * Fog Machine：https://github.com/CaviarChen/fog-machine
 * 中国大陆县区级行政区划：https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov

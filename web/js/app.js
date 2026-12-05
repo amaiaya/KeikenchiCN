@@ -1,0 +1,843 @@
+/**
+ * 交互式「世界迷雾」行政区地图主程序。
+ */
+import { MapRenderer } from './renderer.js';
+import { View, LabelLayer } from './view.js';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js';
+import { loadPoints } from './geo.js';
+
+const BASEMAPS = {
+  '': { url: null, attrib: '' },
+  osm: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attrib: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
+  },
+  'carto-light': {
+    url: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+    attrib: '© OpenStreetMap contributors © <a href="https://carto.com/" target="_blank">CARTO</a>',
+  },
+  'carto-dark': {
+    url: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+    attrib: '© OpenStreetMap contributors © <a href="https://carto.com/" target="_blank">CARTO</a>',
+  },
+  'osm-humanitarian': {
+    url: 'https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    attrib: '© OpenStreetMap contributors · Humanitarian style',
+  },
+};
+
+const state = {
+  manifest: null,
+  model: null,
+  renderer: null,
+  view: null,
+  labels: null,
+  palette: DEFAULT_COLORS.map((c) => c.slice()),
+  hiddenLabels: new Set(),
+  hovered: null,
+  selected: null,
+  needsRender: true,
+  baseline: new Map(),
+  points: null,
+};
+
+const el = (id) => document.getElementById(id);
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function toast(msg, isError = false) {
+  const node = el('toast');
+  node.textContent = msg;
+  node.className = `show${isError ? ' err' : ''}`;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { node.className = ''; }, 3200);
+}
+
+// ---------------------------------------------------------------------------
+// 启动
+// ---------------------------------------------------------------------------
+async function boot() {
+  setLoading('读取清单…');
+  const [manifest, dates] = await Promise.all([
+    fetch('data/manifest.json').then((r) => r.json()),
+    fetch('data/dates.json').then((r) => r.json()),
+  ]);
+  state.manifest = manifest;
+  state.model = new Model(manifest, dates);
+  state.modelLabelSnapshot();
+
+  el('subtitle').textContent =
+    `快照 ${manifest.points?.date || ''} · ${manifest.datasets.reduce((s, d) => s + d.regions, 0)} 个区县`;
+
+  const canvas = el('map');
+  const renderer = new MapRenderer(canvas);
+  state.renderer = renderer;
+  const view = new View(canvas, state.model);
+  state.view = view;
+  state.labels = new LabelLayer(el('labels'));
+
+  buildUI();
+
+  const area = el('map-area');
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = area.clientWidth;
+    const h = area.clientHeight;
+    renderer.resize(w, h, dpr);
+    view.setSize(w, h);
+    state.needsRender = true;
+  };
+  window.addEventListener('resize', resize);
+  resize();
+
+  // 载入数据集
+  const total = state.model.datasets.length;
+  for (let i = 0; i < total; i++) {
+    const ds = state.model.datasets[i];
+    setLoading(`读取行政区边界：${ds.name}（${i + 1}/${total}）`);
+    await state.model.loadDataset(ds);
+  }
+  setLoading('读取轨迹点…');
+  const points = await loadPoints('data/points.bin.gz');
+  state.points = points;
+  renderer.setPoints(points);
+
+  renderer.setDatasets(state.model.datasets);
+  renderer.setPalette(state.palette);
+  refreshLabels();
+
+  applyHash(view) || view.fitToData(state.model.datasets.filter((d) => d.visible));
+  view.attach({
+    onHover: handleHover,
+    onSelect: handleSelect,
+    onChange: () => { state.needsRender = true; },
+  });
+  view.onHover = handleHover;
+  view.onSelect = handleSelect;
+  view.onChange = () => { state.needsRender = true; syncHash(); };
+  view._proj = { screenToLonLat };
+
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (params.get('coarse') === '1') state.renderer.options.forceCoarse = true;
+  el('loading').classList.add('hide');
+  buildBasemapAttrib();
+  updateAll();
+  loop();
+  requestAnimationFrame(loop);
+}
+
+function setLoading(text) {
+  const node = el('loading');
+  if (node.classList.contains('hide')) node.classList.remove('hide');
+  el('loading-text').textContent = text;
+}
+
+// ---------------------------------------------------------------------------
+// 渲染循环
+// ---------------------------------------------------------------------------
+function loop() {
+  if (state.needsRender) {
+    state.needsRender = false;
+    const view = state.view.view;
+    try {
+      state.renderer.draw(view);
+      state.labels.render(state.view, state.model);
+      const hud = el('hud');
+      if (hud) {
+        let tris = 0;
+        for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
+        hud.textContent = `z ${state.view.zoom.toFixed(2)} · ${state.view.proj} · ${Math.round(tris).toLocaleString()} 三角面`;
+      }
+    } catch (err) {
+      console.error(err);
+      toast(`渲染出错：${err.message}`, true);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+function refreshLabels() {
+  state.renderer.setLabels((ds, i) => state.model.labelsOf(ds)[i]);
+  state.needsRender = true;
+}
+
+// ---------------------------------------------------------------------------
+// 交互
+// ---------------------------------------------------------------------------
+let hoverRaf = 0;
+function handleHover(px, py) {
+  if (hoverRaf) return;
+  hoverRaf = requestAnimationFrame(() => {
+    hoverRaf = 0;
+    const card = el('hovercard');
+    if (px < 0) {
+      card.classList.remove('show');
+      state.hovered = null;
+      return;
+    }
+    const hit = state.model.pick(state.view.view, px, py, screenToLonLat);
+    if (!hit) {
+      card.classList.remove('show');
+      state.hovered = null;
+      return;
+    }
+    state.hovered = hit;
+    const { ds, index } = hit;
+    const node = nodeOf(ds, index);
+    const lab = node.label;
+    const n = state.model.estimatePoints(node.count);
+    card.innerHTML = `
+      <div class="t">${escapeHtml(node.path)}</div>
+      <div class="l">${lab === NONE_INDEX ? '未踏' : LABEL_FULL[lab]}</div>
+      <div class="l">轨迹点 ${node.count ? `约 ${n.toLocaleString()}` : '0'} 个（抽样 1/10）</div>
+      <div class="hint">点击可修改标签</div>`;
+    const rect = el('map-area').getBoundingClientRect();
+    const x = Math.min(px + 14, rect.width - 200);
+    const y = Math.min(py + 14, rect.height - 90);
+    card.style.left = `${x}px`;
+    card.style.top = `${y}px`;
+    card.classList.add('show');
+  });
+}
+
+function nodeOf(ds, index) {
+  const nodes = state.model.nodesAtDepth(ds, ds.level);
+  const path = state.model.nodePathOf(ds, index, ds.level);
+  return nodes.get(path) || { path, ids: [index], label: NONE_INDEX, count: 0, depth: ds.level, ownLabel: NONE_INDEX };
+}
+
+function handleSelect(px, py) {
+  const hit = state.model.pick(state.view.view, px, py, screenToLonLat);
+  if (!hit) {
+    closeEditor();
+    return;
+  }
+  state.selected = hit;
+  openEditor(hit);
+}
+
+function openEditor(hit) {
+  const { ds, index } = hit;
+  const node = nodeOf(ds, index);
+  state.selectedNode = { ds, node };
+  el('editor').classList.add('show');
+  el('ed-title').textContent = node.path;
+  const pts = state.model.estimatePoints(node.count);
+  const sub = node.ids.length > 1 ? `${node.ids.length} 个子区域 · ` : '';
+  el('ed-meta').innerHTML =
+    `${sub}轨迹点 ${node.count ? `约 ${pts.toLocaleString()} 个` : '0 个'}（抽样 1/10）<br>`
+    + `当前生效标签：<b>${node.label === NONE_INDEX ? '未踏' : LABEL_FULL[node.label]}</b>`
+    + (node.ownLabel !== node.label && node.ownLabel !== NONE_INDEX
+      ? `<br><span style="color:#b45309">自身标签为 ${LABEL_FULL[node.ownLabel]}，但被子级的更高标签覆盖</span>` : '');
+  renderEditorButtons(node);
+}
+
+function renderEditorButtons(node) {
+  const wrap = el('ed-buttons');
+  wrap.innerHTML = '';
+  LABEL_FULL.forEach((name, i) => {
+    const btn = document.createElement('button');
+    btn.className = `label-btn${(i === NONE_INDEX ? node.ownLabel === NONE_INDEX && node.label === NONE_INDEX : node.ownLabel === i) ? ' active' : ''}`;
+    btn.innerHTML = i < 5
+      ? `<span class="dot" style="background:${cssColor(state.palette[i])}"></span>${LABEL_CN[i]}`
+      : '<span class="dot" style="background:#fff"></span>未踏';
+    btn.onclick = () => {
+      const { ds, node } = state.selectedNode;
+      const override = el('ed-override').checked;
+      state.model.setLabelForNode(node, i === NONE_INDEX ? null : i, override);
+      refreshLabels();
+      updateAll();
+      openEditor({ ds, index: node.ids[0] });
+    };
+    wrap.appendChild(btn);
+  });
+}
+
+function closeEditor() {
+  el('editor').classList.remove('show');
+  state.selected = null;
+}
+
+// ---------------------------------------------------------------------------
+// 侧栏
+// ---------------------------------------------------------------------------
+function buildUI() {
+  // 投影
+  const selProj = el('sel-projection');
+  for (const p of PROJECTIONS) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.name;
+    selProj.appendChild(o);
+  }
+  selProj.value = state.view.proj;
+  selProj.onchange = () => {
+    state.view.setProjection(selProj.value);
+    state.needsRender = true;
+  };
+
+  renderDatasetList();
+
+  // 底图
+  el('sel-basemap').onchange = (e) => {
+    const cfg = BASEMAPS[e.target.value] || BASEMAPS[''];
+    state.renderer.setTileSource(cfg.url);
+    el('attrib').innerHTML = cfg.attrib || '';
+    el('attrib').style.display = (cfg.attrib && el('chk-attrib').checked) ? '' : 'none';
+    state.needsRender = true;
+  };
+  el('chk-attrib').onchange = (e) => {
+    el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
+  };
+  el('rng-tile-opacity').oninput = (e) => {
+    state.renderer.options.tileOpacity = Number(e.target.value) / 100;
+    state.needsRender = true;
+  };
+  el('chk-labels').onchange = (e) => {
+    state.labels.enabled = e.target.checked;
+    state.needsRender = true;
+  };
+
+  // 外观
+  el('rng-fill').oninput = (e) => {
+    state.renderer.options.fillOpacity = Number(e.target.value) / 100;
+    state.needsRender = true;
+  };
+  const colorWrap = el('color-inputs');
+  colorWrap.innerHTML = '';
+  LABEL_CN.forEach((name, i) => {
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.value = rgbToHex(state.palette[i]);
+    input.title = name;
+    input.oninput = () => {
+      state.palette[i] = hexToRgb(input.value);
+      state.renderer.setPalette(state.palette);
+      state.needsRender = true;
+      renderLegend();
+      if (state.selected) openEditor(state.selected);
+    };
+    colorWrap.appendChild(input);
+  });
+  el('inp-border-color').oninput = (e) => {
+    const c = hexToRgb(e.target.value);
+    state.renderer.options.borderColor = [c[0], c[1], c[2], 0.75];
+    state.needsRender = true;
+  };
+  el('rng-border-width').oninput = (e) => {
+    state.renderer.options.borderWidth = Number(e.target.value) / 10;
+    state.needsRender = true;
+  };
+  el('inp-point-color').oninput = (e) => {
+    const c = hexToRgb(e.target.value);
+    state.renderer.options.pointColor = [c[0], c[1], c[2], 0.85];
+    state.needsRender = true;
+  };
+  el('rng-point-size').oninput = (e) => {
+    state.renderer.options.pointSize = Number(e.target.value) / 10;
+    state.needsRender = true;
+  };
+  el('chk-points').onchange = (e) => {
+    state.renderer.options.showPoints = e.target.checked;
+    state.needsRender = true;
+  };
+
+  // 时间轴
+  const slider = el('rng-date');
+  slider.max = String(state.model.availableDates.length - 1);
+  slider.value = String(state.model.availableDates.length - 1);
+  slider.oninput = () => {
+    const date = state.model.availableDates[Number(slider.value)];
+    state.model.date = date;
+    state.model.recompute();
+    refreshLabels();
+    updateAll();
+  };
+
+  // 顶栏
+  el('btn-reset-view').onclick = () => {
+    state.view.fitToData(state.model.datasets.filter((d) => d.visible));
+    state.needsRender = true;
+  };
+  el('btn-snapshot').onclick = () => {
+    const a = document.createElement('a');
+    a.download = `世界迷雾_${state.model.date}.png`;
+    a.href = el('map').toDataURL('image/png');
+    a.click();
+  };
+  el('btn-save').onclick = openSaveModal;
+  el('btn-undo-all').onclick = () => {
+    if (!state.model.hasEdits()) return;
+    restoreBaseline();
+    toast('已撤销全部修改');
+  };
+
+  // 折叠
+  for (const h of document.querySelectorAll('.section > h2')) {
+    h.onclick = () => h.parentElement.classList.toggle('collapsed');
+  }
+
+  // 编辑器
+  el('ed-close').onclick = closeEditor;
+
+  // 快捷键
+  window.addEventListener('keydown', (e) => {
+    if (e.target.matches('input, select, textarea')) return;
+    if (e.key === 'Escape') closeEditor();
+    if (!state.selectedNode) return;
+    if (e.key >= '1' && e.key <= '5') {
+      const i = Number(e.key) - 1;
+      state.model.setLabelForNode(state.selectedNode.node, i, el('ed-override').checked);
+      refreshLabels(); updateAll();
+      openEditor(state.selected);
+    }
+    if (e.key === '0') {
+      state.model.setLabelForNode(state.selectedNode.node, null, false);
+      refreshLabels(); updateAll();
+      openEditor(state.selected);
+    }
+  });
+
+  // 保存弹窗
+  el('save-cancel').onclick = () => el('save-modal').classList.remove('show');
+  el('save-confirm').onclick = () => doSave('server');
+  el('save-download').onclick = () => doSave('download');
+  buildSaveModal();
+}
+
+
+function renderDatasetList() {
+  const list = el('dataset-list');
+  const groups = new Map();
+  for (const ds of state.model.datasets) {
+    if (!groups.has(ds.group)) groups.set(ds.group, []);
+    groups.get(ds.group).push(ds);
+  }
+  list.innerHTML = '';
+  for (const [group, items] of groups) {
+    const title = document.createElement('div');
+    title.className = 'ds-group-title';
+    title.textContent = group;
+    list.appendChild(title);
+    for (const ds of items) {
+      const box = document.createElement('div');
+      box.className = 'ds-item';
+      box.innerHTML = `
+        <div class="ds-head">
+          <input type="checkbox" ${ds.visible ? 'checked' : ''}>
+          <span class="name">${ds.name}</span>
+          <span class="count">${ds.regions} 区</span>
+        </div>
+        <div class="ds-sub">
+          <span>层级</span>
+          <select>${ds.depths.map((d) => `<option value="${d}" ${d === ds.level ? 'selected' : ''}>${ds.levelNames[d] || d}</option>`).join('')}</select>
+        </div>`;
+      const chk = box.querySelector('input');
+      chk.onchange = () => {
+        ds.visible = chk.checked;
+        state.needsRender = true;
+        refreshLabels();
+        updateAll();
+      };
+      const sel = box.querySelector('select');
+      sel.onchange = () => {
+        ds.level = Number(sel.value);
+        state.model.recompute();
+        refreshLabels();
+        updateAll();
+      };
+      list.appendChild(box);
+    }
+  }
+}
+
+function buildSaveModal() {
+  const grid = el('save-date-grid');
+  grid.innerHTML = '';
+  for (const date of state.model.availableDates) {
+    const b = document.createElement('button');
+    b.className = 'date-chip';
+    b.textContent = date;
+    b.dataset.date = date;
+    b.onclick = () => b.classList.toggle('on');
+    grid.appendChild(b);
+  }
+  el('save-current-desc').textContent =
+    `add_labels/add_label_list_fullname_${state.model.date}.json`;
+}
+
+function openSaveModal() {
+  if (!state.model.hasEdits()) {
+    toast('还没有任何修改');
+    return;
+  }
+  const changes = pendingChanges();
+  el('save-summary').innerHTML = `共 ${changes.length} 处修改：`
+    + changes.slice(0, 6).map((c) =>
+      `<br>· ${escapeHtml(c.path)} → ${c.to === null ? '未踏' : LABEL_CN[c.to]}`).join('')
+    + (changes.length > 6 ? `<br>… 等 ${changes.length} 处` : '');
+  el('save-modal').classList.add('show');
+}
+
+function pendingChanges() {
+  const out = [];
+  const cur = state.model.labelStore.get(state.model.date);
+  const base = state.baseline.get(state.model.date) || new Map();
+  for (const [path, to] of cur) {
+    const from = base.has(path) ? base.get(path) : null;
+    if (from !== to) out.push({ path, from, to });
+  }
+  for (const [path, from] of base) {
+    if (!cur.has(path)) out.push({ path, from, to: null });
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  return out;
+}
+
+async function doSave(mode) {
+  const target = document.querySelector('input[name="save-target"]:checked').value;
+  const changes = pendingChanges();
+  if (!changes.length) {
+    toast('没有需要保存的修改');
+    return;
+  }
+  const dates = target === 'dates'
+    ? [...document.querySelectorAll('#save-date-grid .date-chip.on')].map((b) => b.dataset.date)
+    : [];
+  if (target === 'dates' && !dates.length) {
+    toast('请至少选择一个日期', true);
+    return;
+  }
+  const payload = {
+    changes: changes.map((c) => ({ path: c.path, label: c.to })),
+    target,
+    dates,
+    currentDate: state.model.date,
+    syncLevels: el('save-levels').checked,
+    levels: state.model.levelSeries().map((s) => ({ date: s.date, world: s.world, japan: s.japan, china: s.china })),
+  };
+
+  if (mode === 'download') {
+    const date = target === 'new' ? todayString() : state.model.date;
+    const blob = new Blob([JSON.stringify(state.model.serialize(state.model.date), null, 4)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `add_label_list_fullname_${date}.json`;
+    a.click();
+    toast('已下载 JSON（等级文件需另存）');
+    return;
+  }
+
+  try {
+    const res = await fetch('api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    toast(`已保存：${data.files?.join('、') || '完成'}`);
+    el('save-modal').classList.remove('show');
+    state.model.dirtyDates.clear();
+    state.modelLabelSnapshot();
+    updateAll();
+  } catch (err) {
+    toast(`保存失败：${err.message}（可改用「只下载 JSON」）`, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 其它 UI 刷新
+// ---------------------------------------------------------------------------
+function updateAll() {
+  const model = state.model;
+  const levels = model.computeLevels();
+  el('world-level').textContent = levels.world[0].toLocaleString();
+  el('date-label').textContent = model.date;
+  el('rng-date').value = String(model.availableDates.indexOf(model.date));
+  el('subtitle').textContent =
+    `快照 ${state.manifest.points?.date || ''} · ${model.datasets.reduce((s, d) => s + d.regions, 0)} 个区县 · ${model.date}`;
+  renderLegend();
+  renderTimeline();
+  renderPending();
+  const n = model.hasEdits() ? pendingChanges().length : 0;
+  el('btn-save').disabled = n === 0;
+  el('pending-count').textContent = n ? `(${n})` : '';
+  state.needsRender = true;
+}
+
+function renderLegend() {
+  const wrap = el('legend');
+  const levels = state.model.computeLevels();
+  const counts = levels.world.slice(1);
+  wrap.innerHTML = '';
+  LABEL_FULL.forEach((name, i) => {
+    const item = document.createElement('div');
+    item.className = `legend-item${state.hiddenLabels.has(i) ? ' dim' : ''}`;
+    const color = i < 5 ? cssColor(state.palette[i]) : '#fff';
+    item.innerHTML = `
+      <span class="legend-swatch" style="background:${color}"></span>
+      <span class="t">${name}</span>
+      <span class="n">${counts[i].toLocaleString()}</span>`;
+    item.onclick = () => {
+      if (i < 5) {
+        if (state.hiddenLabels.has(i)) state.hiddenLabels.delete(i);
+        else state.hiddenLabels.add(i);
+        applyHiddenLabels();
+        renderLegend();
+      }
+    };
+    item.ondblclick = () => {
+      state.hiddenLabels.clear();
+      applyHiddenLabels();
+      renderLegend();
+    };
+    wrap.appendChild(item);
+  });
+}
+
+function applyHiddenLabels() {
+  const palette = state.palette.map((c) => c.slice());
+  for (const i of state.hiddenLabels) palette[i][3] = 0;
+  state.renderer.setPalette(palette);
+  state.needsRender = true;
+}
+
+function renderTimeline() {
+  const series = state.model.levelSeries();
+  const canvas = el('levelchart');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth || 290;
+  const h = 96;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const values = series.map((s) => s.world[0]);
+  const min = Math.min(...values) - 20;
+  const max = Math.max(...values) + 20;
+  const padL = 34;
+  const padR = 8;
+  const padT = 8;
+  const padB = 16;
+  const xOf = (i) => padL + (i / Math.max(1, series.length - 1)) * (w - padL - padR);
+  const yOf = (v) => padT + (1 - (v - min) / Math.max(1, max - min)) * (h - padT - padB);
+
+  ctx.strokeStyle = '#e5e7eb';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, padT);
+  ctx.lineTo(padL, h - padB);
+  ctx.lineTo(w - padR, h - padB);
+  ctx.stroke();
+
+  ctx.fillStyle = '#9aa3af';
+  ctx.font = '10px sans-serif';
+  ctx.fillText(String(max), 2, padT + 8);
+  ctx.fillText(String(min), 2, h - padB);
+
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  series.forEach((s, i) => {
+    const x = xOf(i);
+    const y = yOf(s.world[0]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  const currentIndex = series.findIndex((s) => s.date === state.model.date);
+  series.forEach((s, i) => {
+    const x = xOf(i);
+    const y = yOf(s.world[0]);
+    ctx.beginPath();
+    ctx.arc(x, y, i === currentIndex ? 4.5 : 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = i === currentIndex ? '#2563eb' : '#93b4f7';
+    ctx.fill();
+  });
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '10px sans-serif';
+  if (series.length) {
+    ctx.fillText(series[0].date.slice(4, 6) + '/' + series[0].date.slice(6), padL - 4, h - 4);
+    ctx.fillText(series[series.length - 1].date.slice(4, 6) + '/' + series[series.length - 1].date.slice(6),
+      w - padR - 22, h - 4);
+  }
+
+  const cur = series[currentIndex] || series[series.length - 1];
+  el('level-table').innerHTML =
+    `世界 <b>${cur.world[0]}</b> · 中国内地 <b>${cur.china[0]}</b> · 日本 <b>${cur.japan[0]}</b>`;
+
+  // 与上一期对比
+  const prev = series[currentIndex - 1];
+  const box = el('delta-list');
+  if (!prev) {
+    box.innerHTML = '<div class="empty">这是最早一期记录</div>';
+    return;
+  }
+  const deltas = diffDates(prev.date, cur.date);
+  if (!deltas.length) {
+    box.innerHTML = '<div class="empty">与上一期相比没有标签变化</div>';
+    return;
+  }
+  const byLabel = new Map();
+  for (const d of deltas) {
+    if (!byLabel.has(d.to)) byLabel.set(d.to, []);
+    byLabel.get(d.to).push(d.path);
+  }
+  let html = `<div style="font-size:11px;color:#94a3b8;margin-bottom:4px">较 ${prev.date} 新增/提升</div>`;
+  for (const [label, paths] of [...byLabel.entries()].sort((a, b) => a[0] - b[0])) {
+    html += `<div style="margin-bottom:4px"><span class="legend-swatch" style="display:inline-block;vertical-align:-1px;background:${cssColor(state.palette[label])}"></span>
+      <b>${LABEL_CN[label]}</b> ${paths.length} 个：<span style="color:var(--muted)">${paths.slice(0, 5).map(escapeHtml).join('、')}${paths.length > 5 ? ' …' : ''}</span></div>`;
+  }
+  box.innerHTML = html;
+}
+
+function diffDates(fromDate, toDate) {
+  const out = [];
+  const a = state.model.ensureEffective(fromDate);
+  const b = state.model.ensureEffective(toDate);
+  for (const ds of state.model.datasets) {
+    const A = a.get(ds.id);
+    const B = b.get(ds.id);
+    for (let i = 0; i < ds.regions; i++) {
+      if (B[i] < A[i]) out.push({ path: ds.paths[i], to: B[i], from: A[i] });
+    }
+  }
+  return out;
+}
+
+function renderPending() {
+  const box = el('pending-list');
+  const changes = state.model.hasEdits() ? pendingChanges() : [];
+  if (!changes.length) {
+    box.innerHTML = '<div class="empty">尚未修改任何标签</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const c of changes) {
+    const row = document.createElement('div');
+    row.className = 'pending-item';
+    row.innerHTML = `<span class="nm">${escapeHtml(c.path)}</span>
+      <span style="color:var(--muted)">${c.from === null ? '—' : LABEL_CN[c.from]} → ${c.to === null ? '未踏' : LABEL_CN[c.to]}</span>`;
+    const undo = document.createElement('button');
+    undo.className = 'undo';
+    undo.textContent = '撤销';
+    undo.onclick = () => {
+      state.model.setLabel(c.path, c.from === null ? null : c.from);
+      refreshLabels();
+      updateAll();
+    };
+    row.appendChild(undo);
+    box.appendChild(row);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 工具
+// ---------------------------------------------------------------------------
+function restoreBaseline() {
+  const model = state.model;
+  for (const [date, store] of state.baseline) {
+    model.labelStore.set(date, new Map(store));
+  }
+  model.dirtyDates.clear();
+  model.recompute();
+  refreshLabels();
+  updateAll();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function cssColor(c) {
+  return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${c[3] ?? 1})`;
+}
+function rgbToHex(c) {
+  const h = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0');
+  return `#${h(c[0])}${h(c[1])}${h(c[2])}`;
+}
+function hexToRgb(hex) {
+  const v = hex.replace('#', '');
+  return [parseInt(v.slice(0, 2), 16) / 255, parseInt(v.slice(2, 4), 16) / 255, parseInt(v.slice(4, 6), 16) / 255, 1];
+}
+function todayString() {
+  const d = new Date();
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+}
+function syncHash() {
+  const v = state.view;
+  const params = new URLSearchParams();
+  params.set('p', v.proj);
+  params.set('z', v.zoom.toFixed(3));
+  params.set('c', `${v.centerLon.toFixed(3)},${v.centerLat.toFixed(3)}`);
+  params.set('d', state.model.date);
+  const levels = state.model.datasets.filter((ds) => ds.visible).map((ds) => `${ds.id}:${ds.level}`);
+  if (levels.length) params.set('lv', levels.join(','));
+  history.replaceState(null, '', `#${params.toString()}`);
+}
+function applyHash(view) {
+  const raw = location.hash.replace(/^#/, '');
+  if (!raw) return false;
+  const params = new URLSearchParams(raw);
+  const proj = params.get('p');
+  const center = params.get('c');
+  if (proj && PROJECTIONS.some((p) => p.id === proj)) {
+    view.proj = proj;
+    document.getElementById('sel-projection').value = proj;
+  }
+  if (center) {
+    const [lon, lat] = center.split(',').map(Number);
+    if (Number.isFinite(lon) && Number.isFinite(lat)) {
+      view.centerLon = lon;
+      view.centerLat = lat;
+    }
+  }
+  const z = Number(params.get('z'));
+  if (Number.isFinite(z)) view.zoom = z;
+  view.applyZoom();
+  const lv = params.get('lv');
+  if (lv) {
+    for (const part of lv.split(',')) {
+      const [id, depth] = part.split(':');
+      const ds = state.model.byId.get(id);
+      if (ds && Number(depth) > 0) ds.level = Number(depth);
+    }
+    state.model.recompute();
+    refreshLabels();
+    renderDatasetList();
+  }
+  const d = params.get('d');
+  if (d && state.model.availableDates.includes(d)) {
+    state.model.date = d;
+    state.model.recompute();
+    refreshLabels();
+  }
+  view.emit();
+  return true;
+}
+
+function buildBasemapAttrib() {
+  el('attrib').style.display = 'none';
+  el('sel-basemap').value = '';
+}
+
+// 记录/恢复标签快照（用于「待保存修改」与撤销）
+Model.prototype.snapshot = function () {
+  const snap = new Map();
+  for (const [date, store] of this.labelStore) snap.set(date, new Map(store));
+  return snap;
+};
+
+function modelLabelSnapshot() {
+  state.baseline = state.model.snapshot();
+}
+state.modelLabelSnapshot = modelLabelSnapshot;
+
+boot().catch((err) => {
+  console.error(err);
+  el('loading').innerHTML = `<div style="max-width:520px;text-align:center;line-height:1.7">
+    <b>加载失败</b><br>${escapeHtml(err.message)}<br>
+    <span style="color:#64748b">请确认已通过 <code>python web/serve.py</code> 启动本地服务，并已运行 <code>python web/build_data.py</code> 生成数据。</span></div>`;
+});

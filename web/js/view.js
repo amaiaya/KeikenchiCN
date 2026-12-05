@@ -1,0 +1,285 @@
+/**
+ * 视图（相机）与交互：平移、缩放、投影切换、悬停拾取、名称叠加层。
+ */
+import {
+  PROJECTIONS, toWorld, fromWorld, mercY, mercYInv, MAX_MERC_LAT,
+  screenToLonLat, lonLatToScreen, globeMatrix,
+} from './projections.js';
+
+export class View {
+  constructor(canvas, model) {
+    this.canvas = canvas;
+    this.model = model;
+    this._proj = { screenToLonLat };
+    this.proj = 'mercator';
+    this.centerLon = 104;
+    this.centerLat = 34;
+    this.zoom = 0;
+    this.scale = 1;
+    this.rot = globeMatrix(0, 0);
+    this.radius = 180;
+    this.width = 800;
+    this.height = 600;
+    this.minZoom = -1;
+    this.maxZoom = 15;
+    this._listeners = [];
+    this.onChange = null;
+    this.onHover = null;
+    this.onSelect = null;
+    this.selected = null;
+    this.pendingRebuild = null;
+  }
+
+  get center() {
+    if (this.proj === 'globe') return [0, 0];
+    return toWorld(this.proj, this.centerLon, this.centerLat);
+  }
+
+  get view() {
+    return {
+      proj: this.proj,
+      center: this.center,
+      centerLon: this.centerLon,
+      centerLat: this.centerLat,
+      scale: this.scale,
+      width: this.width,
+      height: this.height,
+      rot: this.rot,
+      radius: this.radius,
+    };
+  }
+
+  setSize(w, h) {
+    this.width = w;
+    this.height = h;
+    this.applyZoom();
+  }
+
+  setProjection(proj) {
+    if (proj === this.proj) return;
+    const prev = this.proj;
+    this.proj = proj;
+    if (proj === 'globe') {
+      this.zoom = Math.log2(Math.min(this.width, this.height) / 2 / 180) + 0.2;
+      this.rot = globeMatrix(this.centerLon, this.centerLat);
+    } else if (prev === 'globe') {
+      this.zoom = Math.log2(this.width / 360) + 0.4;
+    }
+    this.applyZoom();
+    this.emit();
+  }
+
+  applyZoom() {
+    this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.zoom));
+    this.scale = Math.pow(2, this.zoom);
+    if (this.proj === 'globe') {
+      this.radius = this.scale * 180 * 0.95;
+      this.rot = globeMatrix(this.centerLon, this.centerLat);
+    }
+  }
+
+  zoomBy(delta, px, py) {
+    if (this.proj === 'globe') {
+      const before = screenToLonLat(this.view, px, py);
+      this.zoom += delta;
+      this.applyZoom();
+      const after = screenToLonLat(this.view, px, py);
+      if (before && after) {
+        this.centerLon += before[0] - after[0];
+        this.centerLat += before[1] - after[1];
+        this.applyZoom();
+      }
+      this.emit();
+      return;
+    }
+    const anchor = screenToLonLat(this.view, px, py);
+    this.zoom += delta;
+    this.applyZoom();
+    if (anchor) {
+      const next = screenToLonLat(this.view, px, py);
+      if (next) {
+        const [ax, ay] = toWorld(this.proj, anchor[0], anchor[1]);
+        const [bx, by] = toWorld(this.proj, next[0], next[1]);
+        const c = this.center;
+        this.setCenterWorld(c[0] + (ax - bx), c[1] + (ay - by));
+      }
+    }
+    this.emit();
+  }
+
+  setCenterWorld(x, y) {
+    const [lon, lat] = fromWorld(this.proj, x, y);
+    this.centerLon = lon;
+    const limit = 89;
+    this.centerLat = Math.max(-limit, Math.min(limit, lat));
+  }
+
+  panBy(dxPx, dyPx) {
+    if (this.proj === 'globe') {
+      const r = this.radius || 1;
+      const lonPerPx = 90 / r;
+      this.centerLon -= dxPx * lonPerPx;
+      this.centerLat += dyPx * lonPerPx;
+      this.centerLat = Math.max(-88, Math.min(88, this.centerLat));
+      this.centerLon = ((this.centerLon + 180) % 360 + 360) % 360 - 180;
+      this.applyZoom();
+      this.emit();
+      return;
+    }
+    const c = this.center;
+    this.setCenterWorld(c[0] - dxPx / this.scale, c[1] + dyPx / this.scale);
+    this.emit();
+  }
+
+  fitTo(bbox, padding = 1.25) {
+    const [minx, miny, maxx, maxy] = bbox;
+    const [x0, y0] = toWorld(this.proj, minx, miny);
+    const [x1, y1] = toWorld(this.proj, maxx, maxy);
+    const w = Math.max(Math.abs(x1 - x0), 1e-6);
+    const h = Math.max(Math.abs(y1 - y0), 1e-6);
+    const sx = this.width / w;
+    const sy = this.height / h;
+    const scale = Math.min(sx, sy) / padding;
+    this.setCenterWorld((x0 + x1) / 2, (y0 + y1) / 2);
+    this.zoom = Math.log2(scale);
+    this.applyZoom();
+    this.emit();
+  }
+
+  fitToData(datasets, padding = 1.08) {
+    let bbox = [1e9, 1e9, -1e9, -1e9];
+    for (const ds of datasets) {
+      const b = ds.bbox;
+      if (!b) continue;
+      bbox = [Math.min(bbox[0], b[0]), Math.min(bbox[1], b[1]), Math.max(bbox[2], b[2]), Math.max(bbox[3], b[3])];
+    }
+    if (bbox[0] > bbox[2]) return this.fitWorld();
+    this.fitTo(bbox, padding);
+  }
+
+  fitWorld() {
+    if (this.proj === 'globe') {
+      this.centerLon = 104;
+      this.centerLat = 30;
+      this.zoom = Math.log2(Math.min(this.width, this.height) / 2 / 180);
+      this.applyZoom();
+      this.emit();
+      return;
+    }
+    this.centerLon = 104;
+    this.centerLat = 34;
+    this.zoom = Math.log2(Math.min(this.width / 360, this.height / 170));
+    this.applyZoom();
+    this.emit();
+  }
+
+  emit() {
+    this.onChange?.();
+  }
+
+  // ------------------------------------------------------------------
+  attach(interactions) {
+    const canvas = this.canvas;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let moved = 0;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      moved = 0;
+      lastX = e.offsetX;
+      lastY = e.offsetY;
+      canvas.setPointerCapture(e.pointerId);
+      canvas.style.cursor = 'grabbing';
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      const x = e.offsetX;
+      const y = e.offsetY;
+      if (dragging) {
+        const dx = x - lastX;
+        const dy = y - lastY;
+        moved += Math.abs(dx) + Math.abs(dy);
+        lastX = x;
+        lastY = y;
+        this.panBy(dx, dy);
+        return;
+      }
+      this.onHover?.(x, y);
+    });
+
+    canvas.addEventListener('pointerup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      canvas.releasePointerCapture(e.pointerId);
+      canvas.style.cursor = '';
+      if (moved < 4) this.onSelect?.(e.offsetX, e.offsetY);
+    });
+
+    canvas.addEventListener('pointerleave', () => {
+      this.onHover?.(-1, -1);
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const delta = -e.deltaY * 0.0022;
+      this.zoomBy(delta, e.offsetX, e.offsetY);
+    }, { passive: false });
+
+    canvas.addEventListener('dblclick', (e) => {
+      this.zoomBy(1, e.offsetX, e.offsetY);
+    });
+  }
+}
+
+/** 名称叠加层：把当前层级下面积够大的节点名字画成 HTML 标签 */
+export class LabelLayer {
+  constructor(container) {
+    this.container = container;
+    this.enabled = true;
+  }
+
+  render(view, model, maxLabels = 120) {
+    const container = this.container;
+    if (!this.enabled) {
+      container.textContent = '';
+      return;
+    }
+    const items = [];
+    for (const ds of model.datasets) {
+      if (!ds.visible || !ds.loaded) continue;
+      const depth = ds.level;
+      const nodes = model.nodesAtDepth(ds, depth);
+      for (const node of nodes.values()) {
+        if (node.label === 5) continue;
+        // 用第一个区域的包围盒中心作为标签锚点
+        const idx = node.ids[0];
+        const b = [
+          ds.bboxes[idx * 4], ds.bboxes[idx * 4 + 1],
+          ds.bboxes[idx * 4 + 2], ds.bboxes[idx * 4 + 3],
+        ];
+        const cx = (b[0] + b[2]) / 2;
+        const cy = (b[1] + b[3]) / 2;
+        const p = lonLatToScreen(view, cx, cy);
+        if (!p) continue;
+        if (p[0] < 0 || p[0] > view.width || p[1] < 0 || p[1] > view.height) continue;
+        const w = Math.abs(lonLatToScreen(view, b[2], cy)[0] - lonLatToScreen(view, b[0], cy)[0]);
+        if (w < 46) continue;
+        items.push({ x: p[0], y: p[1], w, text: node.path.split(' ').pop(), label: node.label });
+      }
+    }
+    items.sort((a, b) => b.w - a.w);
+    const keep = items.slice(0, maxLabels);
+    const html = keep.map((it) => {
+      const cls = it.label < 5 ? `lbl-${it.label}` : 'lbl-none';
+      return `<span class="maplabel ${cls}" style="left:${it.x.toFixed(1)}px;top:${it.y.toFixed(1)}px">${escapeHtml(it.text)}</span>`;
+    }).join('');
+    container.innerHTML = html;
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}

@@ -12,3 +12,7 @@ __pycache__/
 !县级可视化_base-WGS_path-WGS.jpg
 !history/
 !history/*.csv
+
+# 交互地图生成的数据（可用 web/build_data.py 重建）
+web/data/
+!web/preview.png

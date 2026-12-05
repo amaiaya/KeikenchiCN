@@ -1,0 +1,137 @@
+/**
+ * 二进制数据解码：把 build_data.py 生成的 .bin.gz 解成 Float32Array。
+ *
+ * 边界文件 KZGL：
+ *   magic(4) version(1) nRegions(u32) nRings(u32) nPoints(u32)
+ *   regionRingStart[nRegions+1] u32
+ *   ringPointStart[nRings+1]   u32
+ *   lon varint 流（每环首点绝对值，其余为与前一点的差）
+ *   lat varint 流（同上）
+ *
+ * 轨迹点文件 KZPT：
+ *   magic(4) version(1) n(u32)
+ *   lat varint 流（按纬度升序，差分为主，首点绝对）
+ *   lon varint 流（同一纬度内差分，跨纬度时重新取绝对值）
+ */
+
+const SCALE = 1e7;
+
+async function fetchGzip(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`加载失败 ${url}: ${res.status}`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  // 服务器若已经解压就按原文处理
+  if (!(buf[0] === 0x1f && buf[1] === 0x8b)) return buf;
+  if (typeof DecompressionStream === 'function') {
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([buf]).stream().pipeThrough(ds);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  throw new Error('浏览器不支持 DecompressionStream，无法解压 .gz 数据');
+}
+
+function readVarints(bytes, start, count, out) {
+  let p = start;
+  for (let i = 0; i < count; i++) {
+    let shift = 0;
+    let result = 0;
+    for (;;) {
+      const b = bytes[p++];
+      result += (b & 0x7f) * Math.pow(2, shift);
+      if ((b & 0x80) === 0) break;
+      shift += 7;
+    }
+    out[i] = (result >>> 1) ^ -(result & 1);
+  }
+  return p;
+}
+
+/**
+ * 解码边界。返回 { nRegions, nRings, nPoints, regionRingStart, ringPointStart, lon, lat }
+ */
+export async function loadGeometry(url) {
+  const bytes = await fetchGzip(url);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!(bytes[0] === 0x4b && bytes[1] === 0x5a && bytes[2] === 0x47 && bytes[3] === 0x4c)) {
+    throw new Error(`${url} 不是合法的边界数据`);
+  }
+  const nRegions = view.getUint32(5, true);
+  const nRings = view.getUint32(9, true);
+  const nPoints = view.getUint32(13, true);
+  let p = 17;
+
+  const regionRingStart = new Uint32Array(nRegions + 1);
+  for (let i = 0; i <= nRegions; i++, p += 4) regionRingStart[i] = view.getUint32(p, true);
+  const ringPointStart = new Uint32Array(nRings + 1);
+  for (let i = 0; i <= nRings; i++, p += 4) ringPointStart[i] = view.getUint32(p, true);
+
+  const dlon = new Int32Array(nPoints);
+  const dlat = new Int32Array(nPoints);
+  p = readVarints(bytes, p, nPoints, dlon);
+  readVarints(bytes, p, nPoints, dlat);
+
+  const lon = new Float32Array(nPoints);
+  const lat = new Float32Array(nPoints);
+  for (let r = 0; r < nRings; r++) {
+    const s = ringPointStart[r];
+    const e = ringPointStart[r + 1];
+    let x = 0;
+    let y = 0;
+    for (let i = s; i < e; i++) {
+      x += dlon[i];
+      y += dlat[i];
+      lon[i] = x / SCALE;
+      lat[i] = y / SCALE;
+    }
+  }
+  return { nRegions, nRings, nPoints, regionRingStart, ringPointStart, lon, lat };
+}
+
+/** 解码轨迹点，返回 { count, lon: Float32Array, lat: Float32Array } */
+export async function loadPoints(url) {
+  const bytes = await fetchGzip(url);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!(bytes[0] === 0x4b && bytes[1] === 0x5a && bytes[2] === 0x50 && bytes[3] === 0x54)) {
+    throw new Error(`${url} 不是合法的轨迹点数据`);
+  }
+  const n = view.getUint32(5, true);
+  const rawLat = new Int32Array(n);
+  const rawLon = new Int32Array(n);
+  // 文件里先写经度流、再写纬度流
+  const afterLon = readVarints(bytes, 9, n, rawLon);
+  readVarints(bytes, afterLon, n, rawLat);
+
+  const lon = new Float32Array(n);
+  const lat = new Float32Array(n);
+  let y = 0;
+  let x = 0;
+  for (let i = 0; i < n; i++) {
+    const ny = y + rawLat[i];
+    // 纬度未变时 lon 是差分，纬度变化时是绝对值
+    x = (ny !== y) ? rawLon[i] : x + rawLon[i];
+    y = ny;
+    lon[i] = x / SCALE;
+    lat[i] = y / SCALE;
+  }
+  return { count: n, lon, lat };
+}
+
+/** 预算每个区域的经纬度包围盒，返回 Float32Array(n*4) */
+export function computeRegionBBoxes(geo) {
+  const { nRegions, regionRingStart, ringPointStart, lon, lat } = geo;
+  const out = new Float32Array(nRegions * 4);
+  for (let r = 0; r < nRegions; r++) {
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (let g = regionRingStart[r]; g < regionRingStart[r + 1]; g++) {
+      for (let i = ringPointStart[g]; i < ringPointStart[g + 1]; i++) {
+        const x = lon[i], y = lat[i];
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+      }
+    }
+    out[r * 4] = minx; out[r * 4 + 1] = miny; out[r * 4 + 2] = maxx; out[r * 4 + 3] = maxy;
+  }
+  return out;
+}

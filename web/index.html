@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>世界迷雾 · 中国行政区经验值地图</title>
+<link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>世界迷雾 · 行政区</h1>
+    <span class="sub" id="subtitle">加载中…</span>
+    <div class="level-badge"><span>世界等级</span><b id="world-level">–</b></div>
+    <div class="spacer"></div>
+    <button class="btn" id="btn-reset-view" title="恢复全图视野">复位视野</button>
+    <button class="btn" id="btn-snapshot" title="把当前画面导出为 PNG">导出图片</button>
+    <button class="btn warn" id="btn-save" disabled>保存修改 <span id="pending-count"></span></button>
+  </header>
+
+  <main>
+    <aside id="sidebar">
+      <section class="section" data-key="datasets">
+        <h2>数据集 <span class="chev">▾</span></h2>
+        <div class="body" id="dataset-list"></div>
+      </section>
+
+      <section class="section" data-key="view">
+        <h2>投影与底图 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div class="row"><label>投影</label><select id="sel-projection" class="grow"></select></div>
+          <div class="row"><label>底图</label><select id="sel-basemap" class="grow">
+            <option value="">无底图</option>
+            <option value="osm">OpenStreetMap</option>
+            <option value="carto-light">CARTO 浅色</option>
+            <option value="carto-dark">CARTO 暗色</option>
+            <option value="osm-humanitarian">OSM 人道主义</option>
+          </select></div>
+          <div class="row"><label>透明度</label><input type="range" id="rng-tile-opacity" min="0" max="100" value="90" class="grow"></div>
+          <div class="row"><label><input type="checkbox" id="chk-labels" checked> 显示名称</label></div>
+          <div class="row"><label><input type="checkbox" id="chk-attrib" checked> 显示版权信息</label></div>
+        </div>
+      </section>
+
+      <section class="section" data-key="legend">
+        <h2>图例与统计 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div class="legend" id="legend"></div>
+          <div class="row" style="margin-top:10px">
+            <label class="grow" style="font-size:11.5px">点击图例可临时隐藏该类别；双击恢复全部</label>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" data-key="time">
+        <h2>时间与等级 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div id="timeline">
+            <input type="range" id="rng-date" min="0" max="0" value="0" step="1" />
+            <span class="date" id="date-label">–</span>
+          </div>
+          <canvas id="levelchart" width="580" height="200"></canvas>
+          <div id="level-table" style="margin-top:6px;font-size:11.5px;color:var(--muted)"></div>
+          <div id="delta-list" style="margin-top:8px"></div>
+        </div>
+      </section>
+
+      <section class="section" data-key="style">
+        <h2>外观 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div class="row"><label>填充</label><input type="range" id="rng-fill" min="0" max="100" value="92" class="grow"></div>
+          <div class="row" id="color-inputs"></div>
+          <div class="row"><label>边框</label><input type="color" id="inp-border-color" value="#26262b">
+            <input type="range" id="rng-border-width" min="0" max="40" value="9" class="grow"></div>
+          <div class="row"><label>轨迹点</label><input type="color" id="inp-point-color" value="#db2b1f">
+            <input type="range" id="rng-point-size" min="5" max="80" value="16" class="grow"></div>
+          <div class="row"><label><input type="checkbox" id="chk-points" checked> 显示轨迹点</label></div>
+        </div>
+      </section>
+
+      <section class="section" data-key="edits">
+        <h2>待保存的修改 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div id="pending-list"><div class="empty">尚未修改任何标签</div></div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn grow" id="btn-undo-all">全部撤销</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section collapsed" data-key="about">
+        <h2>关于 <span class="chev">▾</span></h2>
+        <div class="body" style="font-size:12px;color:var(--muted);line-height:1.7">
+          <p>行政区边界来自 <code>border_data/</code>（WGS84），轨迹点来自 Fog of World 的 <code>.fwss</code> 快照，
+          标签来自 <code>add_labels/</code>。</p>
+          <p>父级行政区的标签由子级最高的那个决定；直接给父级打标签会向下生效。</p>
+          <p>页面上的修改只保存在内存里，点顶部的「保存修改」才会写入文件。</p>
+        </div>
+      </section>
+    </aside>
+
+    <div id="map-area">
+      <canvas id="map"></canvas>
+      <div id="labels"></div>
+      <div id="hovercard"></div>
+      <div id="hud" class="hud"></div>
+      <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
+      <div id="editor">
+        <div class="head">
+          <span class="t" id="ed-title">–</span>
+          <button class="x" id="ed-close">×</button>
+        </div>
+        <div class="body">
+          <div class="meta" id="ed-meta"></div>
+          <div class="label-btns" id="ed-buttons"></div>
+          <div class="row" style="margin-top:9px">
+            <label style="font-size:11.5px"><input type="checkbox" id="ed-override"> 同时覆盖该区域下所有子级标签</label>
+          </div>
+        </div>
+      </div>
+      <div id="loading"><div class="spinner"></div><div id="loading-text">正在读取数据…</div></div>
+    </div>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="save-modal">
+  <div class="modal">
+    <h3>保存标签修改</h3>
+    <div class="content">
+      <div class="field">
+        <label>保存到</label>
+        <label class="choice">
+          <input type="radio" name="save-target" value="current" checked>
+          <span><span class="t">当前日期的标签文件</span>
+          <span class="d" id="save-current-desc">add_labels/add_label_list_fullname_YYYYMMDD.json</span></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="save-target" value="dates">
+          <span><span class="t">指定的历史标签文件</span>
+          <span class="d">把本次修改同步写入勾选的日期，并重算这些日期的世界等级</span></span>
+        </label>
+        <div class="date-grid" id="save-date-grid"></div>
+        <label class="choice" style="margin-top:8px">
+          <input type="radio" name="save-target" value="all">
+          <span><span class="t">全部标签文件</span>
+          <span class="d">所有历史日期都写入同样的修改，并重算全部历史等级</span></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="save-target" value="new">
+          <span><span class="t">另存为新的标签文件</span>
+          <span class="d">写入 add_labels/add_label_list_fullname_&lt;今天&gt;.json，不影响历史文件</span></span>
+        </label>
+      </div>
+      <div class="field">
+        <label>同时更新历史等级</label>
+        <label class="choice">
+          <input type="checkbox" id="save-levels" checked>
+          <span><span class="t">重新计算 total_level.json</span>
+          <span class="d">按修改后的标签重算受影响的日期，并保留一份 .bak 备份</span></span>
+        </label>
+      </div>
+      <div class="field">
+        <div class="desc" id="save-summary"></div>
+      </div>
+    </div>
+    <div class="footer">
+      <button class="btn left" id="save-download">只下载 JSON</button>
+      <button class="btn" id="save-cancel">取消</button>
+      <button class="btn primary" id="save-confirm">保存到工程目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
