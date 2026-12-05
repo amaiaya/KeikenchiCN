@@ -372,3 +372,19 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 #delta-list { max-height: 240px; overflow-y: auto; padding-right: 4px; }
 #delta-list::-webkit-scrollbar { width: 7px; }
 #delta-list::-webkit-scrollbar-thumb { background: #d6dbe2; border-radius: 7px; }
+
+/* 时间轴：带刻度点的滑条 */
+#timeline { gap: 6px; }
+.btn.icon { padding: 2px 8px; font-size: 14px; line-height: 1.2; }
+.timeline-track { position: relative; flex: 1; min-width: 0; padding-bottom: 9px; }
+.timeline-track input[type="range"] { width: 100%; margin: 0; }
+.date-ticks { position: absolute; left: 7px; right: 7px; top: 15px; height: 8px; }
+.date-ticks .tick {
+  position: absolute; width: 6px; height: 6px; border-radius: 50%;
+  background: #cbd5e1; transform: translateX(-50%); cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+.date-ticks .tick:hover { background: #2563eb; transform: translateX(-50%) scale(1.25); }
+.date-ticks .tick.on { background: #2563eb; }
+
+#levelchart { display: block; }

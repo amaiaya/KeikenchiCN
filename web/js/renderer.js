@@ -361,34 +361,18 @@ export class MapRenderer {
   setPoints(points) {
     this.points = points;
     const gl = this.gl;
-    if (this.pointBuffers) {
-      for (const b of this.pointBuffers) gl.deleteBuffer(b.buffer);
-    }
-    // 1) 全量缓冲 2) 1/12 抽稀缓冲（缩小时用，避免五百万点糊成一片）
-    const full = new Float32Array(points.count * 2);
+    if (this.pointsBuffer) gl.deleteBuffer(this.pointsBuffer);
+    // 全部轨迹点一次性上传，不做任何抽稀
+    const data = new Float32Array(points.count * 2);
     for (let i = 0; i < points.count; i++) {
-      full[i * 2] = points.lon[i];
-      full[i * 2 + 1] = points.lat[i];
+      data[i * 2] = points.lon[i];
+      data[i * 2 + 1] = points.lat[i];
     }
-    const stride = 12;
-    const coarse = new Float32Array(Math.ceil(points.count / stride) * 2);
-    let k = 0;
-    for (let i = 0; i < points.count; i += stride) {
-      coarse[k++] = points.lon[i];
-      coarse[k++] = points.lat[i];
-    }
-    this.pointBuffers = [
-      { buffer: gl.createBuffer(), count: points.count },
-      { buffer: gl.createBuffer(), count: k / 2 },
-    ];
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointBuffers[0].buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, full, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointBuffers[1].buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, coarse, gl.STATIC_DRAW);
+    this.pointsBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     this.pointCount = points.count;
-    for (const key of ['pointVao', 'pointVao2']) {
-      if (this[key]) { gl.deleteVertexArray(this[key]); this[key] = null; }
-    }
+    if (this.pointVao) { gl.deleteVertexArray(this.pointVao); this.pointVao = null; }
   }
 
   resize(width, height, dpr) {
@@ -837,26 +821,22 @@ export class MapRenderer {
     }
 
     // 轨迹点
-    if (this.options.showPoints && this.pointBuffers) {
+    if (this.options.showPoints && this.pointCount) {
       const pp = this.pointProg;
       gl.useProgram(pp.program);
       this.applyCommonUniforms(pp, view);
       gl.uniform1f(pp.uniforms.uSize, this.options.pointSize * this.dpr);
       gl.uniform4fv(pp.uniforms.uColor, this.options.pointColor);
-      // 缩放较小时用抽稀缓冲
-      const useCoarse = this.options.forceCoarse || view.scale < 30;
-      const buf = useCoarse ? this.pointBuffers[1] : this.pointBuffers[0];
-      const vaoKey = useCoarse ? 'pointVao2' : 'pointVao';
-      if (!this[vaoKey]) {
-        this[vaoKey] = gl.createVertexArray();
-        gl.bindVertexArray(this[vaoKey]);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf.buffer);
+      if (!this.pointVao) {
+        this.pointVao = gl.createVertexArray();
+        gl.bindVertexArray(this.pointVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsBuffer);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
         gl.bindVertexArray(null);
       }
-      gl.bindVertexArray(this[vaoKey]);
-      gl.drawArrays(gl.POINTS, 0, buf.count);
+      gl.bindVertexArray(this.pointVao);
+      gl.drawArrays(gl.POINTS, 0, this.pointCount);
       gl.bindVertexArray(null);
     }
   }

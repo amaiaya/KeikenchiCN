@@ -360,10 +360,24 @@ export class Model {
     return { world, japan, china };
   }
 
+  /** 某天所有数据集的轨迹点（抽样计数，实际约 ×10） */
+  totalPoints(date) {
+    let sum = 0;
+    const per = this.countStore.get(date);
+    if (!per) return 0;
+    for (const ds of this.datasets) {
+      const arr = per.get(ds.id);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) sum += arr[i];
+    }
+    return sum;
+  }
+
   levelSeries() {
     return this.availableDates.map((date) => ({
       date,
       ...this.computeLevels(date),
+      points: this.totalPoints(date),
       stored: this.manifest.levels?.[date] || null,
     }));
   }

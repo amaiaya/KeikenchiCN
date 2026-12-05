@@ -13,14 +13,6 @@ const BASEMAPS = {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     attrib: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
   },
-  'carto-light': {
-    url: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-    attrib: '© OpenStreetMap contributors © <a href="https://carto.com/" target="_blank">CARTO</a>',
-  },
-  'carto-dark': {
-    url: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
-    attrib: '© OpenStreetMap contributors © <a href="https://carto.com/" target="_blank">CARTO</a>',
-  },
   'osm-humanitarian': {
     url: 'https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
     attrib: '© OpenStreetMap contributors · Humanitarian style',
@@ -139,8 +131,6 @@ async function boot() {
   view.onChange = () => { state.needsRender = true; syncHash(); };
   view._proj = { screenToLonLat };
 
-  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-  if (params.get('coarse') === '1') state.renderer.options.forceCoarse = true;
   el('loading').classList.add('hide');
   updateAll();
   loop();
@@ -350,14 +340,8 @@ function buildUI() {
   el('chk-attrib').onchange = (e) => {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
-  el('rng-tile-opacity').oninput = (e) => {
-    // 滑块表示「透明度」：0 = 不透明，100 = 完全透明
-    state.renderer.options.tileOpacity = 1 - Number(e.target.value) / 100;
-    state.needsRender = true;
-  };
   // 让初始渲染与滑动条位置保持一致
   state.renderer.options.fillOpacity = 1 - Number(el('rng-fill').value) / 100;
-  state.renderer.options.tileOpacity = 1 - Number(el('rng-tile-opacity').value) / 100;
 
   el('chk-labels').onchange = (e) => {
     state.labels.enabled = e.target.checked;
@@ -413,16 +397,9 @@ function buildUI() {
   const slider = el('rng-date');
   slider.max = String(state.model.availableDates.length - 1);
   slider.value = String(state.model.availableDates.length - 1);
-  slider.oninput = () => {
-    const date = state.model.availableDates[Number(slider.value)];
-    state.model.date = date;
-    state.model.recompute();
-    for (const ds of state.model.datasets) {
-      if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
-    }
-    refreshLabels();
-    updateAll();
-  };
+  slider.oninput = () => gotoDate(Number(slider.value));
+  el('btn-prev-date').onclick = () => stepDate(-1);
+  el('btn-next-date').onclick = () => stepDate(1);
 
   // 顶栏
   el('btn-reset-view').onclick = () => {
@@ -640,6 +617,24 @@ async function doSave(mode) {
 // ---------------------------------------------------------------------------
 // 其它 UI 刷新
 // ---------------------------------------------------------------------------
+function gotoDate(index) {
+  const dates = state.model.availableDates;
+  const i = Math.max(0, Math.min(dates.length - 1, index));
+  state.model.date = dates[i];
+  state.model.recompute();
+  for (const ds of state.model.datasets) {
+    if (ds.display) ds.displayLabels = state.model.displayLabels(ds);
+  }
+  refreshLabels();
+  updateAll();
+}
+
+function stepDate(delta) {
+  const dates = state.model.availableDates;
+  const cur = dates.indexOf(state.model.date);
+  gotoDate((cur < 0 ? 0 : cur) + delta);
+}
+
 function updateAll() {
   const model = state.model;
   const levels = model.computeLevels();
@@ -649,6 +644,7 @@ function updateAll() {
   el('subtitle').textContent =
     `快照 ${state.manifest.points?.date || ''} · ${model.datasets.reduce((s, d) => s + d.regions, 0)} 个区县 · ${model.date}`;
   renderLegend();
+  renderDateTicks();
   renderTimeline();
   renderPending();
   const n = model.hasEdits() ? pendingChanges().length : 0;
@@ -694,90 +690,128 @@ function applyHiddenLabels() {
   state.needsRender = true;
 }
 
+function renderDateTicks() {
+  const box = el('date-ticks');
+  if (!box) return;
+  const dates = state.model.availableDates;
+  const cur = dates.indexOf(state.model.date);
+  box.innerHTML = '';
+  dates.forEach((date, i) => {
+    const tick = document.createElement('button');
+    tick.className = 'tick' + (i === cur ? ' on' : '');
+    tick.title = date;
+    tick.style.left = dates.length > 1 ? `${(i / (dates.length - 1)) * 100}%` : '50%';
+    tick.onclick = (e) => { e.preventDefault(); gotoDate(i); };
+    box.appendChild(tick);
+  });
+}
+
 function renderTimeline() {
   const series = state.model.levelSeries();
   const canvas = el('levelchart');
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = canvas.clientWidth || 290;
-  const h = 96;
+  const h = 116;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  // 横轴按真实日期间隔排布（不是等距）
+  // 横轴按真实日期间隔排布
   const parse = (d) => Number(d.slice(0, 4)) * 372 + Number(d.slice(4, 6)) * 31 + Number(d.slice(6, 8));
   const ts = series.map((s) => parse(s.date));
   const t0 = Math.min(...ts);
   const t1 = Math.max(...ts);
 
-  const values = series.map((s) => s.world[0]);
-  const min = Math.min(...values) - 20;
-  const max = Math.max(...values) + 20;
   const padL = 34;
-  const padR = 10;
-  const padT = 8;
-  const padB = 18;
+  const padR = 40;
+  const padT = 10;
+  const padB = 20;
   const xAt = (t) => (t1 > t0
     ? padL + ((t - t0) / (t1 - t0)) * (w - padL - padR)
     : (padL + w - padR) / 2);
-  const yOf = (v) => padT + (1 - (v - min) / Math.max(1, max - min)) * (h - padT - padB);
 
+  // 两条线各自按自己的 min~max 归一化
+  const norm = (values) => {
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    return {
+      lo, hi,
+      at: (v) => padT + (1 - (hi > lo ? (v - lo) / (hi - lo) : 0.5)) * (h - padT - padB),
+    };
+  };
+  const levelScale = norm(series.map((s) => s.world[0]));
+  const pointScale = norm(series.map((s) => s.points));
+
+  // 坐标轴
   ctx.strokeStyle = '#e5e7eb';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(padL, padT);
   ctx.lineTo(padL, h - padB);
+  ctx.moveTo(w - padR, padT);
   ctx.lineTo(w - padR, h - padB);
   ctx.stroke();
 
-  ctx.fillStyle = '#9aa3af';
-  ctx.font = '10px sans-serif';
-  ctx.fillText(String(max), 2, padT + 8);
-  ctx.fillText(String(min), 2, h - padB);
-
-  ctx.strokeStyle = '#2563eb';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  series.forEach((s, i) => {
-    const x = xAt(ts[i]);
-    const y = yOf(s.world[0]);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-
-  const currentIndex = series.findIndex((s) => s.date === state.model.date);
-  series.forEach((s, i) => {
-    const x = xAt(ts[i]);
-    const y = yOf(s.world[0]);
+  const drawSeries = (values, scale, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(x, y, i === currentIndex ? 4.5 : 2.8, 0, Math.PI * 2);
-    ctx.fillStyle = i === currentIndex ? '#2563eb' : '#93b4f7';
-    ctx.fill();
-  });
+    series.forEach((s, i) => {
+      const x = xAt(ts[i]);
+      const y = scale.at(values[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    const cur = series.findIndex((s) => s.date === state.model.date);
+    series.forEach((s, i) => {
+      ctx.beginPath();
+      ctx.arc(xAt(ts[i]), scale.at(values[i]), i === cur ? 4 : 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = i === cur ? color : `${color}88`;
+      ctx.fill();
+    });
+  };
 
-  // 时间刻度：每个数据点都标日期（YYYY.MM），太挤时只标首尾
-  ctx.fillStyle = '#6b7280';
+  drawSeries(series.map((s) => s.points), pointScale, '#e8712d');
+  drawSeries(series.map((s) => s.world[0]), levelScale, '#2563eb');
+
+  // 左右两套刻度
   ctx.font = '9.5px sans-serif';
+  ctx.fillStyle = '#2563eb';
+  ctx.textAlign = 'right';
+  ctx.fillText(String(levelScale.hi), padL - 3, padT + 4);
+  ctx.fillText(String(levelScale.lo), padL - 3, h - padB + 3);
+  ctx.fillStyle = '#e8712d';
+  ctx.textAlign = 'left';
+  // 右侧是轨迹点总数（抽样计数的 10 倍），用「万」显示更紧凑
+  const wan = (v) => `${(v / 1000).toFixed(1)}万`;
+  ctx.fillText(wan(pointScale.hi), w - padR + 3, padT + 4);
+  ctx.fillText(wan(pointScale.lo), w - padR + 3, h - padB + 3);
+  ctx.textAlign = 'left';
+
+  // 时间刻度
   const labels = series.map((s) => `${s.date.slice(2, 4)}.${s.date.slice(4, 6)}`);
   const widths = labels.map((t) => ctx.measureText(t).width);
-  // 从左往右贪心放置，放不下就跳过（首尾和当前选中一定显示）
+  ctx.fillStyle = '#6b7280';
   let lastRight = -Infinity;
+  const curIdx = series.findIndex((s) => s.date === state.model.date);
   series.forEach((s, i) => {
-    const must = i === 0 || i === series.length - 1 || i === currentIndex;
-    const left = Math.max(2, xAt(ts[i]) - widths[i] / 2);
+    const must = i === 0 || i === series.length - 1 || i === curIdx;
+    const left = Math.max(2, Math.min(w - widths[i] - 2, xAt(ts[i]) - widths[i] / 2));
     if (!must && left < lastRight + 5) return;
     ctx.fillText(labels[i], left, h - 5);
     lastRight = left + widths[i];
   });
 
-  const cur = series[currentIndex] || series[series.length - 1];
+  const cur = series[curIdx] || series[series.length - 1];
   el('level-table').innerHTML =
-    `世界 <b>${cur.world[0]}</b> · 中国内地 <b>${cur.china[0]}</b> · 日本 <b>${cur.japan[0]}</b>`;
+    `世界 <b>${cur.world[0]}</b> · 中国内地 <b>${cur.china[0]}</b> · 日本 <b>${cur.japan[0]}</b>`
+    + `<br><span style="color:#2563eb">■</span> 世界等级 `
+    + `<span style="color:#e8712d">■</span> 轨迹点 ${(cur.points * 10).toLocaleString()}`;
 
   // 与上一期对比
-  const prev = series[currentIndex - 1];
+  const prev = series[curIdx - 1];
   const box = el('delta-list');
   if (!prev) {
     box.innerHTML = '<div class="empty">这是最早一期记录</div>';
