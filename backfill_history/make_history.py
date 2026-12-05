@@ -132,3 +132,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # 生成完立刻做单调性检查：后一期必须是前一期的父集，且不能降级
+    import subprocess
+    print()
+    rc = subprocess.run([sys.executable, str(HERE / "check_monotone.py")]).returncode
+    if rc != 0:
+        print("！历史节点不单调。可以运行：python3 backfill_history/check_monotone.py --fix")
+        raise SystemExit(rc)
