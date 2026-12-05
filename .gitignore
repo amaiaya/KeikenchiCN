@@ -19,3 +19,8 @@ web/data/
 
 # 保存标签时自动生成的备份
 *.bak
+
+# 行政区边界原始数据一律不入库（只保留生成脚本）
+border_data/**/*.csv
+border_data/**/*.geojson
+border_data/**/*.json
