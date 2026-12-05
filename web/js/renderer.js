@@ -981,7 +981,8 @@ export class MapRenderer {
       const adaptive = Math.min(2.2, Math.max(0.4, Math.sqrt(view.scale / 4)));
       gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
-      const hl = this.options.highlightRegions && this.highlightTex;
+      // 拖动/缩放期间跳过高亮那一遍，避免多一次全量边界绘制
+      const hl = this.options.highlightRegions && this.highlightTex && !this.options.lowDetail;
       gl.uniform1i(lp.uniforms.uTexW, this.regionTexW);
       gl.uniform4fv(lp.uniforms.uNewColor, this.options.newRegionColor || [1, 0.55, 0, 1]);
       gl.uniform4fv(lp.uniforms.uUpgradeColor, this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1]);

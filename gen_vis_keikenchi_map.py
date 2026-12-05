@@ -611,7 +611,6 @@ def load_path_data(date=None, points_file=None, fwss_file=None):
 
 
 def read_border_data(border_type='wgs'):
-    """读取行政区边界；结果按文件修改时间缓存，重复画图不用重新解析和合并几何。"""
     read_list = [
         f'border_data/mainland/china_mainland_boundaries_{border_type}.csv',
         f'border_data/hong_kong/hk_boundaries_{border_type}.csv',
@@ -619,22 +618,7 @@ def read_border_data(border_type='wgs'):
         f'border_data/taiwan/taiwan_town_boundaries_{border_type}.csv',
         f'border_data/japan/japan_boundaries_{border_type}.csv',
     ]
-    import pickle
-    cache = Path('border_data') / f'_regions_{border_type}.pkl'
-    stamp = tuple((str(Path(f)), Path(f).stat().st_mtime) for f in read_list if Path(f).exists())
-    try:
-        if cache.exists() and pickle.loads(cache.read_bytes())[0] == stamp:
-            data = pickle.loads(cache.read_bytes())[1]
-            print(f'读取行政区缓存 {cache}（{len(data[0])} 个）')
-            return data
-    except Exception:
-        pass
-    data = read_base_border_csvs(read_list)
-    try:
-        cache.write_bytes(pickle.dumps((stamp, data)))
-    except Exception:
-        pass
-    return data
+    return read_base_border_csvs(read_list)
 
 
 def discover_history_dates():

@@ -23,7 +23,6 @@ web/data/
 border_data/**/*.csv
 border_data/**/*.geojson
 border_data/**/*.json
-border_data/_regions_*.pkl
 
 # 回溯历史的中间产物（快照里含真实轨迹，绝对不入库）
 backfill_history/snapshots/

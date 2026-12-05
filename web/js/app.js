@@ -812,9 +812,14 @@ function levelLabelsAt(ds, eff) {
  * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
  * 按「当前显示的层级」统计，所以切层级后也成立；数据直接复用模型算好的有效标签。
  */
+let regionHighlightCache = { key: '', map: new Map() };
+
 function regionHighlightCodes() {
   const dates = state.model.availableDates;
   const idx = dates.indexOf(state.model.date);
+  const levels = state.model.datasets.map((ds) => ds.level).join(',');
+  const key = state.model.date + '|' + levels;
+  if (regionHighlightCache.key === key) return regionHighlightCache.map;
   const map = new Map();
   if (idx <= 0) return map;
   const prev = state.model.ensureEffective(dates[idx - 1]);
@@ -831,6 +836,7 @@ function regionHighlightCodes() {
       if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === NONE_INDEX ? 1 : 2);
     }
   }
+  regionHighlightCache = { key, map };
   return map;
 }
 
