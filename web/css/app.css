@@ -96,7 +96,7 @@ header .spacer { flex: 1; }
 .btn:disabled { opacity: 0.45; cursor: default; }
 
 /* ---------- 主体 ---------- */
-main { display: flex; flex: 1; min-height: 0; }
+main { display: flex; flex: 1; min-height: 0; position: relative; }
 
 #sidebar {
   width: 322px;
@@ -424,3 +424,21 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 }
 .hdr-toggle:hover { background: #e2e8f0; }
 .hdr-toggle input { margin: 0; }
+
+/* ---------- 窄屏（手机）：侧栏改为浮层，地图始终占满 ---------- */
+@media (max-width: 820px) {
+  header { flex-wrap: wrap; height: auto; padding: 6px 10px; gap: 8px; }
+  header h1 { font-size: 13px; }
+  header .sub { display: none; }
+  .hdr-toggle { padding: 4px 7px; font-size: 11px; }
+  .level-badge { padding: 3px 9px; font-size: 11px; }
+  .level-badge b { font-size: 14px; }
+  .btn { padding: 5px 8px; font-size: 12px; }
+  .hdr-field select { padding: 3px 6px; font-size: 12px; }
+  #sidebar {
+    position: absolute; top: 0; bottom: 0; left: 0; z-index: 30;
+    width: 86vw; max-width: 360px; border-right: 1px solid var(--panel-border);
+    box-shadow: 2px 0 14px rgba(15, 23, 42, 0.18);
+  }
+  #sidebar.collapsed { visibility: hidden; }
+}

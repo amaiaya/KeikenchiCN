@@ -403,6 +403,21 @@ function buildUI() {
     a.href = el('map').toDataURL('image/png');
     a.click();
   };
+  // 侧栏折叠：手机上默认收起，桌面记住上次的选择
+  const sidebar = el('sidebar');
+  const SIDEBAR_KEY = 'keikenchi.sidebar';
+  const savedSidebar = (() => {
+    try { return localStorage.getItem(SIDEBAR_KEY); } catch { return null; }
+  })();
+  const narrow = window.matchMedia('(max-width: 820px)').matches;
+  const startHidden = savedSidebar === null ? narrow : savedSidebar === 'hidden';
+  sidebar.classList.toggle('collapsed', startHidden);
+  el('btn-sidebar').onclick = () => {
+    const hidden = sidebar.classList.toggle('collapsed');
+    try { localStorage.setItem(SIDEBAR_KEY, hidden ? 'hidden' : 'shown'); } catch (e) { /* 忽略 */ }
+    state.resize = true;
+  };
+
   el('btn-reset-levels').onclick = async () => {
     state.model.resetLevelPreferences();
     for (const ds of state.model.datasets) {
