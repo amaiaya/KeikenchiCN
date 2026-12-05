@@ -15,7 +15,6 @@ __pycache__/
 
 # 交互地图生成的数据（可用 web/build_data.py 重建）
 web/data/
-!web/preview.png
 
 # 保存标签时自动生成的备份
 *.bak

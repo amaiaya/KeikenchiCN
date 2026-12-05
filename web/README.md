@@ -3,8 +3,6 @@
 把仓库里的 `border_data/`（行政区边界）、`fwss_reader/`（Fog of World 轨迹点）和
 `add_labels/`（手工标签）搬进浏览器，做成一个可以缩放、切换投影、改标签的互动页面。
 
-![预览](preview.png)
-
 ## 快速开始
 
 ```bash
@@ -147,7 +145,6 @@ dates.json             每期的显式标签条目 + 有轨迹点的区域及抽
 ```
 web/
 ├── index.html          页面骨架
-├── preview.png         预览图
 ├── build_data.py       生成 data/（需要 conda geo，仅用标准库）
 ├── serve.py            静态服务 + /api/save
 ├── css/app.css
