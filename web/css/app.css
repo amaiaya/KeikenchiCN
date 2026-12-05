@@ -373,18 +373,22 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 #delta-list::-webkit-scrollbar { width: 7px; }
 #delta-list::-webkit-scrollbar-thumb { background: #d6dbe2; border-radius: 7px; }
 
-/* 时间轴：带刻度点的滑条 */
+/* 时间轴：刻度点是滑条轨道上的小圆点 */
 #timeline { gap: 6px; }
 .btn.icon { padding: 2px 8px; font-size: 14px; line-height: 1.2; }
-.timeline-track { position: relative; flex: 1; min-width: 0; padding-bottom: 9px; }
-.timeline-track input[type="range"] { width: 100%; margin: 0; }
-.date-ticks { position: absolute; left: 7px; right: 7px; top: 15px; height: 8px; }
-.date-ticks .tick {
-  position: absolute; width: 6px; height: 6px; border-radius: 50%;
-  background: #cbd5e1; transform: translateX(-50%); cursor: pointer;
-  transition: background 0.15s, transform 0.15s;
+.timeline-track { position: relative; flex: 1; min-width: 0; }
+.timeline-track input[type="range"] { width: 100%; margin: 0; position: relative; z-index: 1; }
+.date-ticks {
+  position: absolute; left: 7px; right: 7px; top: 50%; height: 0;
+  z-index: 2; pointer-events: none;
 }
-.date-ticks .tick:hover { background: #2563eb; transform: translateX(-50%) scale(1.25); }
-.date-ticks .tick.on { background: #2563eb; }
+.date-ticks .tick {
+  position: absolute; width: 5px; height: 5px; padding: 0; border: none;
+  border-radius: 50%; background: #111827;
+  transform: translate(-50%, -50%); cursor: pointer;
+  pointer-events: auto; transition: transform 0.12s, background 0.12s;
+}
+.date-ticks .tick:hover { transform: translate(-50%, -50%) scale(1.6); }
+.date-ticks .tick.on { background: #1d4ed8; transform: translate(-50%, -50%) scale(1.4); }
 
 #levelchart { display: block; }

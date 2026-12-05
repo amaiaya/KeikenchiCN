@@ -230,7 +230,7 @@ function handleHover(px, py) {
     card.innerHTML = `
       <div class="t">${escapeHtml(node.path)}</div>
       <div class="l">${lab === NONE_INDEX ? '未踏' : LABEL_FULL[lab]}</div>
-      <div class="l">轨迹点 ${node.count ? `约 ${n.toLocaleString()}` : '0'} 个（抽样 1/10）</div>
+      <div class="l">轨迹点 ${node.count ? `≈ ${n.toLocaleString()}` : '0'} 个</div>
       <div class="hint">点击可修改标签</div>`;
     const rect = el('map-area').getBoundingClientRect();
     const x = Math.min(px + 14, rect.width - 200);
@@ -274,7 +274,7 @@ function openEditor(hit) {
   const pts = state.model.estimatePoints(node.count);
   const info = ds.levels.find((lv) => lv.index === ds.level);
   const sub = node.ids.length > 1 ? `${node.ids.length} 个子区域 · ` : '';
-  let meta = `${sub}轨迹点 ${node.count ? `约 ${pts.toLocaleString()} 个` : '0 个'}（抽样 1/10）<br>`
+  let meta = `${sub}轨迹点 ${node.count ? `≈ ${pts.toLocaleString()} 个` : '0 个'}<br>`
     + `当前标签：<b>${node.label === NONE_INDEX ? '未踏' : LABEL_FULL[node.label]}</b>`;
   if (!isLeafLevel(ds)) {
     meta += `<br><span style="color:#b45309">${info ? info.name : '该层级'}的标签由下一级自动汇总，`
@@ -732,62 +732,70 @@ function renderTimeline() {
     ? padL + ((t - t0) / (t1 - t0)) * (w - padL - padR)
     : (padL + w - padR) / 2);
 
-  // 两条线各自按自己的 min~max 归一化
-  const norm = (values) => {
-    const lo = Math.min(...values);
-    const hi = Math.max(...values);
-    return {
-      lo, hi,
-      at: (v) => padT + (1 - (hi > lo ? (v - lo) / (hi - lo) : 0.5)) * (h - padT - padB),
-    };
-  };
-  const levelScale = norm(series.map((s) => s.world[0]));
-  const pointScale = norm(series.map((s) => s.points));
+  // 两条线都换算成「相对首期的变化率(%)」，共用一个纵轴：
+  // 这样能看出等级和点数涨得不一样快，也能看出「只有点数涨、等级没动」的区间
+  const levelAbs = series.map((s) => s.world[0]);
+  const pointAbs = series.map((s) => s.points);
+  const pct = (arr) => arr.map((v) => (arr[0] ? ((v - arr[0]) / arr[0]) * 100 : 0));
+  const levelPct = pct(levelAbs);
+  const pointPct = pct(pointAbs);
 
-  // 坐标轴
+  const all = levelPct.concat(pointPct);
+  const dataLo = Math.min(0, ...all);
+  const dataHi = Math.max(0, ...all);
+  let lo = dataLo;
+  let hi = dataHi;
+  if (hi - lo < 1e-6) { hi = lo + 1; }
+  const pad = (hi - lo) * 0.12;
+  lo -= pad;
+  hi += pad;
+  const yOf = (v) => padT + (1 - (v - lo) / (hi - lo)) * (h - padT - padB);
+
+  // 坐标轴与 0% 基线
   ctx.strokeStyle = '#e5e7eb';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(padL, padT);
   ctx.lineTo(padL, h - padB);
-  ctx.moveTo(w - padR, padT);
   ctx.lineTo(w - padR, h - padB);
   ctx.stroke();
+  if (lo < 0 && hi > 0) {
+    ctx.strokeStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.moveTo(padL, yOf(0));
+    ctx.lineTo(w - padR, yOf(0));
+    ctx.stroke();
+  }
 
-  const drawSeries = (values, scale, color) => {
+  const drawSeries = (values, color) => {
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
     series.forEach((s, i) => {
       const x = xAt(ts[i]);
-      const y = scale.at(values[i]);
+      const y = yOf(values[i]);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.stroke();
     const cur = series.findIndex((s) => s.date === state.model.date);
     series.forEach((s, i) => {
       ctx.beginPath();
-      ctx.arc(xAt(ts[i]), scale.at(values[i]), i === cur ? 4 : 2.4, 0, Math.PI * 2);
+      ctx.arc(xAt(ts[i]), yOf(values[i]), i === cur ? 4 : 2.4, 0, Math.PI * 2);
       ctx.fillStyle = i === cur ? color : `${color}88`;
       ctx.fill();
     });
   };
 
-  drawSeries(series.map((s) => s.points), pointScale, '#e8712d');
-  drawSeries(series.map((s) => s.world[0]), levelScale, '#2563eb');
+  drawSeries(pointPct, '#e8712d');
+  drawSeries(levelPct, '#2563eb');
 
-  // 左右两套刻度
+  // 纵轴：相对首期的百分比
+  const pctText = (v) => `${v > 0 ? '+' : ''}${v.toFixed(v >= 10 || v <= -10 ? 0 : 1)}%`;
   ctx.font = '9.5px sans-serif';
-  ctx.fillStyle = '#2563eb';
+  ctx.fillStyle = '#6b7280';
   ctx.textAlign = 'right';
-  ctx.fillText(String(levelScale.hi), padL - 3, padT + 4);
-  ctx.fillText(String(levelScale.lo), padL - 3, h - padB + 3);
-  ctx.fillStyle = '#e8712d';
-  ctx.textAlign = 'left';
-  // 右侧是轨迹点总数（抽样计数的 10 倍），用「万」显示更紧凑
-  const wan = (v) => `${(v / 1000).toFixed(1)}万`;
-  ctx.fillText(wan(pointScale.hi), w - padR + 3, padT + 4);
-  ctx.fillText(wan(pointScale.lo), w - padR + 3, h - padB + 3);
+  ctx.fillText(pctText(dataHi), padL - 3, padT + 4);
+  ctx.fillText(pctText(dataLo), padL - 3, h - padB + 3);
   ctx.textAlign = 'left';
 
   // 时间刻度
@@ -805,10 +813,12 @@ function renderTimeline() {
   });
 
   const cur = series[curIdx] || series[series.length - 1];
+  const curPct = (i) => `${pointPct[i] > 0 ? '+' : ''}${pointPct[i].toFixed(1)}%`;
+  const curLevelPct = (i) => `${levelPct[i] > 0 ? '+' : ''}${levelPct[i].toFixed(1)}%`;
   el('level-table').innerHTML =
-    `世界 <b>${cur.world[0]}</b> · 中国内地 <b>${cur.china[0]}</b> · 日本 <b>${cur.japan[0]}</b>`
-    + `<br><span style="color:#2563eb">■</span> 世界等级 `
-    + `<span style="color:#e8712d">■</span> 轨迹点 ${(cur.points * 10).toLocaleString()}`;
+    `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b>（${curLevelPct(curIdx)}）<br>`
+    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b>（${curPct(curIdx)}）<br>`
+    + `<span style="color:var(--muted)">中国内地 ${cur.china[0]} · 日本 ${cur.japan[0]}，括号为相对首期</span>`;
 
   // 与上一期对比
   const prev = series[curIdx - 1];
