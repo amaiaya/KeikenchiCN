@@ -340,7 +340,11 @@ function buildUI() {
   el('chk-attrib').onchange = (e) => {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
-  // 让初始渲染与滑动条位置保持一致
+  // 恢复上次的填色透明度，并让初始渲染与滑动条位置一致
+  try {
+    const savedFill = localStorage.getItem('keikenchi.fillOpacity');
+    if (savedFill !== null && Number.isFinite(Number(savedFill))) el('rng-fill').value = savedFill;
+  } catch { /* 忽略 */ }
   state.renderer.options.fillOpacity = 1 - Number(el('rng-fill').value) / 100;
 
   el('chk-labels').onchange = (e) => {
@@ -350,9 +354,11 @@ function buildUI() {
 
   // 外观
   el('rng-fill').oninput = (e) => {
-    // 同上：0 = 不透明，100 = 全透明
-    state.renderer.options.fillOpacity = 1 - Number(e.target.value) / 100;
+    // 0 = 不透明，100 = 全透明
+    const v = Number(e.target.value);
+    state.renderer.options.fillOpacity = 1 - v / 100;
     state.needsRender = true;
+    try { localStorage.setItem('keikenchi.fillOpacity', String(v)); } catch { /* 忽略 */ }
   };
   const colorWrap = el('color-inputs');
   colorWrap.innerHTML = '';
@@ -828,10 +834,31 @@ function renderTimeline() {
   });
 
   const cur = series[curIdx] || series[series.length - 1];
+  // 与「上一个有数据的那一期」比较
+  let prevIdx = -1;
+  for (let i = curIdx - 1; i >= 0; i--) {
+    if (series[i].points > 0 || series[i].world[0] > 0) { prevIdx = i; break; }
+  }
+  const maxDecimals = (v) => (Math.abs(v) < 0.1 ? 2 : 1);
+  const pctVsPrev = (now, before) => {
+    if (prevIdx < 0 || !before) return '';
+    const p = ((now - before) / before) * 100;
+    const sign = p >= 0 ? '+' : '';
+    return ` (${sign}${p.toFixed(maxDecimals(p))}%)`;
+  };
+  const base = prevIdx >= 0 ? series[prevIdx] : null;
+  const levelChina = cur.china[0];
+  const levelJapan = cur.japan[0];
+  const pointJapan = cur.japanPoints || 0;
+  const pointChina = Math.max(0, cur.points - pointJapan);
+  const wan = (v) => `${(v * 10 / 10000).toFixed(1)}万`;
   el('level-table').innerHTML =
-    `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b><br>`
-    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b><br>`
-    + `<span style="color:var(--muted)">中国内地 ${cur.china[0]} · 日本 ${cur.japan[0]}</span>`;
+    `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b>`
+    + ` = 中国 ${levelChina} + 日本 ${levelJapan}`
+    + `${pctVsPrev(cur.world[0], base ? base.world[0] : 0)}<br>`
+    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${wan(cur.points)}</b>`
+    + ` = 中国 ${wan(pointChina)} + 日本 ${wan(pointJapan)}`
+    + `${pctVsPrev(cur.points, base ? base.points : 0)}`;
 
   // 与上一期对比
   const prev = series[curIdx - 1];

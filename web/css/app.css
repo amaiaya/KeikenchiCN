@@ -396,3 +396,6 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .date-ticks .tick.on { background: #ffffff; box-shadow: 0 0 0 1.5px #1d4ed8; transform: translate(-50%, -50%) scale(1.4); }
 
 #levelchart { display: block; }
+
+/* 等级/点数两行小字：一行放得下 */
+#level-table { font-size: 11.5px; line-height: 1.6; }
