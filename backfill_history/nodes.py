@@ -2,8 +2,6 @@
 
 NODES = [
     # 2025-12 ~ 2026-06：Primary 库
-    ("20251214", "/Primary.fwdb/Snapshots/2025/12 DEC/Snapshot-20251214T141406+0800.fwss"),
-    ("20251222", "/Primary.fwdb/Snapshots/2025/12 DEC/Snapshot-20251222T225411+0800.fwss"),
     ("20251225", "/Primary.fwdb/Snapshots/2025/12 DEC/Snapshot-20251225T220225+0800.fwss"),
     ("20251229", "/Primary.fwdb/Snapshots/2025/12 DEC/VicSS-20251229T001519+0800.fwss"),
     ("20260104", "/Primary.fwdb/Snapshots/2026/01 JAN/Snapshot-20260104T211457+0800.fwss"),
