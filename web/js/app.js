@@ -504,10 +504,15 @@ function renderDatasetList() {
   }
 }
 
-function setBasemap(key) {
+const BASEMAP_KEY = 'keikenchi.basemap';
+
+function setBasemap(key, remember = true) {
   const cfg = BASEMAPS[key] || BASEMAPS[''];
   const realKey = BASEMAPS[key] ? key : '';
   state.basemap = realKey;
+  if (remember) {
+    try { localStorage.setItem(BASEMAP_KEY, realKey); } catch { /* 忽略 */ }
+  }
   state.renderer.setTileSource(cfg.url);
   for (const id of ['sel-basemap', 'sel-basemap-top']) {
     const node = el(id);
@@ -789,13 +794,23 @@ function renderTimeline() {
   drawSeries(pointPct, '#e8712d');
   drawSeries(levelPct, '#2563eb');
 
-  // 纵轴：相对首期的百分比
-  const pctText = (v) => `${v > 0 ? '+' : ''}${v.toFixed(v >= 10 || v <= -10 ? 0 : 1)}%`;
+  // 左右两套刻度：位置由百分比决定，数值写各自的绝对值
+  const extremeIdx = (arr) => ({
+    min: arr.indexOf(Math.min(...arr)),
+    max: arr.indexOf(Math.max(...arr)),
+  });
+  const lvIdx = extremeIdx(levelPct);
+  const ptIdx = extremeIdx(pointPct);
   ctx.font = '9.5px sans-serif';
-  ctx.fillStyle = '#6b7280';
-  ctx.textAlign = 'right';
-  ctx.fillText(pctText(dataHi), padL - 3, padT + 4);
-  ctx.fillText(pctText(dataLo), padL - 3, h - padB + 3);
+  const tickLabel = (text, x, y, align, color) => {
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(text, x, Math.max(padT + 6, Math.min(h - padB, y + 3)));
+  };
+  tickLabel(String(levelAbs[lvIdx.max]), padL - 3, yOf(levelPct[lvIdx.max]), 'right', '#2563eb');
+  tickLabel(String(levelAbs[lvIdx.min]), padL - 3, yOf(levelPct[lvIdx.min]), 'right', '#2563eb');
+  tickLabel(`${(pointAbs[ptIdx.max] * 10 / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.max]), 'left', '#e8712d');
+  tickLabel(`${(pointAbs[ptIdx.min] * 10 / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.min]), 'left', '#e8712d');
   ctx.textAlign = 'left';
 
   // 时间刻度
@@ -813,12 +828,10 @@ function renderTimeline() {
   });
 
   const cur = series[curIdx] || series[series.length - 1];
-  const curPct = (i) => `${pointPct[i] > 0 ? '+' : ''}${pointPct[i].toFixed(1)}%`;
-  const curLevelPct = (i) => `${levelPct[i] > 0 ? '+' : ''}${levelPct[i].toFixed(1)}%`;
   el('level-table').innerHTML =
-    `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b>（${curLevelPct(curIdx)}）<br>`
-    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b>（${curPct(curIdx)}）<br>`
-    + `<span style="color:var(--muted)">中国内地 ${cur.china[0]} · 日本 ${cur.japan[0]}，括号为相对首期</span>`;
+    `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b><br>`
+    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b><br>`
+    + `<span style="color:var(--muted)">中国内地 ${cur.china[0]} · 日本 ${cur.japan[0]}</span>`;
 
   // 与上一期对比
   const prev = series[curIdx - 1];
@@ -950,7 +963,7 @@ async function applyHash(view) {
   if (Number.isFinite(z)) view.zoom = z;
   view.applyZoom();
   const bm = params.get('basemap');
-  if (bm !== null && BASEMAPS[bm] !== undefined) setBasemap(bm);
+  if (bm !== null && BASEMAPS[bm] !== undefined) setBasemap(bm, false);
   const lv = params.get('lv');
   if (lv) {
     for (const part of lv.split(',')) {
@@ -978,8 +991,10 @@ async function applyHash(view) {
 }
 
 function buildBasemapAttrib() {
-  // 默认关闭底图
-  setBasemap('');
+  // 恢复上次选的底图；没选过就是无底图
+  let saved = '';
+  try { saved = localStorage.getItem(BASEMAP_KEY) || ''; } catch { /* 忽略 */ }
+  setBasemap(saved, false);
 }
 
 // 记录/恢复标签快照（用于「待保存修改」与撤销）

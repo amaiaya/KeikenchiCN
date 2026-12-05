@@ -825,7 +825,10 @@ export class MapRenderer {
       const pp = this.pointProg;
       gl.useProgram(pp.program);
       this.applyCommonUniforms(pp, view);
-      gl.uniform1f(pp.uniforms.uSize, this.options.pointSize * this.dpr);
+      // 放大时点稍微变大（缩小时保持不变），免得放大后点看起来太小
+      const zoomLevel = Math.log2(Math.max(view.scale, 1e-6));
+      const grow = Math.min(3, 1 + Math.max(0, zoomLevel - 3) * 0.17);
+      gl.uniform1f(pp.uniforms.uSize, this.options.pointSize * grow * this.dpr);
       gl.uniform4fv(pp.uniforms.uColor, this.options.pointColor);
       if (!this.pointVao) {
         this.pointVao = gl.createVertexArray();
