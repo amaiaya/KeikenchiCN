@@ -25,8 +25,9 @@ import build_data as bd   # noqa: E402
 CACHE = HERE / "cache"
 LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
 LABEL_KEY = ["lived", "stayed", "visited", "alighted", "passed"]
-BASE_DATES = [p.stem.replace("add_label_list_fullname_", "")
-              for p in sorted((ROOT / "add_labels").glob("add_label_list_fullname_*.json"))]
+# 只用「原本就存在、手工维护」的那几期做基准，避免拿脚本刚生成的日期互相链式继承，
+# 否则某个日期少了点就会把标签一路删下去
+ORIGINAL_DATES = ["20260614", "20260714", "20260728", "20260919", "20261009", "20261116"]
 RESOLVE = ROOT / "add_labels" / "resolve_full_names.py"
 
 # 这些是「比现存快照更古老」的手工标签，所有历史节点都必须保留
@@ -46,9 +47,8 @@ def forced_labels():
 
 def base_labels_for(date: str):
     """找一个基准标签集：优先用比它早的最近一期，没有就用最早的一期。"""
-    existing = [d for d in BASE_DATES if d in {x for x, _ in nodes.NODES}]
-    earlier = [d for d in existing if d < date]
-    pick = earlier[-1] if earlier else (existing[0] if existing else "20260614")
+    earlier = [d for d in ORIGINAL_DATES if d < date]
+    pick = earlier[-1] if earlier else ORIGINAL_DATES[0]
     path = ROOT / "add_labels" / f"add_label_list_fullname_{pick}.json"
     return json.loads(path.read_text(encoding="utf-8")), pick
 
@@ -71,10 +71,6 @@ def main():
             continue
         counts_full = np.load(counts_file)
         base, base_date = base_labels_for(date)
-        # 基准日期里「有标签但没有轨迹点」的区域（点被擦过/点数极少），在更早的日期也照样保留，
-        # 否则这些标签会在回溯时被误删
-        base_counts_file = CACHE / f"counts_{base_date}.npy"
-        base_has_point = (np.load(base_counts_file) > 0) if base_counts_file.exists() else None
         has_point = counts_full > 0
 
         index_of = {p: i for i, p in enumerate(region_paths)}
@@ -85,13 +81,17 @@ def main():
                 i = index_of.get(path)
                 if i is None:
                     continue
-                if has_point[i] or (base_has_point is not None and not base_has_point[i]):
+                if has_point[i]:
                     labels[key].append(path)
-        # 手工追加的历史标签：所有节点都保留
-        for key in LABEL_KEY:
+        # 手工追加的历史标签：所有节点都保留。
+        # 同一区域可能在 forced 里出现在多个档位（比如青岛市市南区同时列在 stayed 和 visited），
+        # 只保留优先级最高的一档，避免 JSON 里重复出现。
+        placed = {x for v in labels.values() for x in v}
+        for key in LABEL_KEY:            # LABEL_KEY 已按优先级从高到低排列
             for path in forced.get(key, []):
-                if path not in labels[key]:
+                if path not in placed:
                     labels[key].append(path)
+                    placed.add(path)
 
         # 用与网页/保存接口一致的「分词子集匹配」把标签落到区域上
         entries = []

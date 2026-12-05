@@ -65,7 +65,8 @@ def main():
     order = []
     for i, (_path, geom) in enumerate(regions):
         minx, miny, maxx, maxy = geom.bounds
-        order.append((-(maxx - minx) * (maxy - miny), i, minx, miny, maxx, maxy))
+        # 从小到大：飞地/小区先认领自己的点，避免被外面的大区先吞掉
+        order.append(((maxx - minx) * (maxy - miny), i, minx, miny, maxx, maxy))
     order.sort()
 
     # 点按纬度升序排好了：先按纬度二分出切片，再在切片里筛经度，
