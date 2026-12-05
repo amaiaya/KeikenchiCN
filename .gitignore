@@ -29,3 +29,6 @@ border_data/_regions_*.pkl
 backfill_history/snapshots/
 backfill_history/cache/
 backfill_history/*.log
+
+# matplotlib 字体缓存
+.mplconfig/

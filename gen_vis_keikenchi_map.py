@@ -1,6 +1,11 @@
 import csv
 import sys
 import os
+from pathlib import Path
+
+# matplotlib 默认往 ~/.config/matplotlib 写字体缓存，那里不可写时会每次都重建缓存（几分钟），
+# 所以固定放到仓库内的 .mplconfig 里，只在第一次跑时建一次
+os.environ.setdefault('MPLCONFIGDIR', str(Path(__file__).resolve().parent / '.mplconfig'))
 import json
 import argparse
 import re
