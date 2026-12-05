@@ -233,6 +233,92 @@ function simplify(points, tol) {
   return out.length >= 6 ? out : points;
 }
 
+/** 环的有向面积（只用来比较大小和判方向） */
+function ringArea(points) {
+  let a = 0;
+  const n = points.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    a += points[i * 2] * points[j * 2 + 1] - points[j * 2] * points[i * 2 + 1];
+  }
+  return a / 2;
+}
+
+/** 点是否在环内（射线法） */
+function pointInRing(x, y, points) {
+  let inside = false;
+  const n = points.length / 2;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = points[i * 2];
+    const yi = points[i * 2 + 1];
+    const xj = points[j * 2];
+    const yj = points[j * 2 + 1];
+    if (((yi > y) !== (yj > y)) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** 环是否整体落在另一个环里：抽样若干点，多数在内才算 */
+function ringInsideRing(inner, outer) {
+  const n = inner.length / 2;
+  const samples = Math.min(8, n);
+  if (!samples) return false;
+  let hits = 0;
+  for (let k = 0; k < samples; k++) {
+    const i = Math.floor((k * n) / samples);
+    if (pointInRing(inner[i * 2], inner[i * 2 + 1], outer)) hits++;
+  }
+  return hits >= samples * 0.8;
+}
+
+/**
+ * 把同一区域的若干环分成「外环 + 各自的洞」。
+ * 边界数据里，飞地（如加格达奇区之于鄂伦春自治旗）会写成一条被外环包住的内环，
+ * 必须当洞处理，否则整块飞地会被这个区域填满。
+ * 注意：数据里有大量近乎退化的细小环，判定洞时要排除它们（面积要明显更小 + 整环在内）。
+ */
+function splitOuterAndHoles(rings) {
+  // 丢掉面积几乎为 0 的退化环，它们既画不出来，也会干扰内外判定
+  const valid = rings.filter((ring) => Math.abs(ringArea(ring)) > 1e-10);
+  const n = valid.length;
+  if (!n) return [];
+  if (n === 1) return [{ outer: valid[0], holes: [] }];
+
+  const signed = valid.map((ring) => ringArea(ring));
+  const areas = signed.map((a) => Math.abs(a));
+  // 打包时用 shapely 合并过，方向可信：外环正、洞负。没有负环时再退回包含关系判断。
+  const hasExplicitHoles = signed.some((a) => a < 0);
+
+  const parent = new Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const isHole = hasExplicitHoles
+      ? signed[i] < 0
+      : false;
+    let best = -1;
+    let bestArea = Infinity;
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      if (!hasExplicitHoles && areas[j] <= areas[i] * 1.05) continue;  // 兜底：外环要明显更大
+      if (hasExplicitHoles) {
+        if (signed[j] < 0) continue;                 // 洞不能当外环
+        if (!isHole) continue;                       // 外环不用找父级
+      }
+      if (!ringInsideRing(valid[i], valid[j])) continue;
+      if (areas[j] < bestArea) { bestArea = areas[j]; best = j; }
+    }
+    parent[i] = best;
+  }
+
+  const groups = [];
+  for (let i = 0; i < n; i++) {
+    if (parent[i] !== -1) continue;
+    const holes = [];
+    for (let j = 0; j < n; j++) if (parent[j] === i) holes.push(valid[j]);
+    groups.push({ outer: valid[i], holes });
+  }
+  return groups;
+}
+
 export class MapRenderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -503,23 +589,36 @@ export class MapRenderer {
       const rs = regionRingStart[ri];
       const re = regionRingStart[ri + 1];
       const gid = ds.idOffset + ri;
-      let emitted = false;
+      const rings = [];
       for (let r = rs; r < re; r++) {
         const pts = this.ringPoints(display, r, tol);
-        if (!pts || pts.length < 6) continue;
-        emitted = true;
-        const tri = earcut(pts);
+        if (pts && pts.length >= 6) rings.push(pts);
+      }
+      if (!rings.length) continue;
+
+      // 外环 + 洞：earcut 需要把洞的起点下标单独传给 holeIndices
+      for (const group of splitOuterAndHoles(rings)) {
+        const data = group.outer.slice();
+        const holeIndices = [];
+        for (const hole of group.holes) {
+          holeIndices.push(data.length / 2);
+          for (let i = 0; i < hole.length; i++) data.push(hole[i]);
+        }
+        const tri = earcut(data, holeIndices.length ? holeIndices : undefined, 2);
         for (let t = 0; t < tri.length; t++) {
           const pi = tri[t] * 2;
-          verts.push(pts[pi], pts[pi + 1], gid);
+          verts.push(data[pi], data[pi + 1], gid);
         }
+      }
+
+      // 边界线段：外环和洞都要画
+      for (const pts of rings) {
         const n = pts.length / 2;
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
           segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1]);
         }
       }
-      if (emitted) { /* 保留 */ }
     }
 
     let mesh = existing;

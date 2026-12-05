@@ -28,6 +28,8 @@ import re
 import struct
 import sys
 import time
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -128,6 +130,72 @@ def parse_rings(polygon: str) -> list[list[tuple[int, int]]]:
         if len(pts) >= 3:
             rings.append(pts)
     return rings
+
+
+def normalize_rings(rings: list[list[tuple[int, int]]]) -> list[list[tuple[int, int]]]:
+    """把同一区域的多个环合并成正确的「外环 + 洞」。
+
+    边界数据里有些区域被飞地切成两半（如鄂伦春自治旗之于加格达奇区），
+    会写成两条相接的环；直接逐环填充会在接缝处留出一条线。用 shapely 合并后，
+    接缝消失、飞地变成真正的洞。shapely 的输出方向是外环逆时针、洞顺时针，
+    前端据此区分。
+    """
+    if len(rings) <= 1:
+        return rings
+    polys = []
+    for ring in rings:
+        try:
+            poly = Polygon([(x / SCALE, y / SCALE) for x, y in ring])
+        except Exception:
+            continue
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty or poly.area <= 0:
+            continue
+        polys.append(poly)
+    if not polys:
+        return rings
+    try:
+        merged = unary_union(polys)
+    except Exception:
+        return rings
+
+    parts = []
+    stack = [merged]
+    while stack:
+        geom = stack.pop()
+        if geom.geom_type == "Polygon":
+            parts.append(geom)
+        elif hasattr(geom, "geoms"):
+            stack.extend(geom.geoms)
+    if not parts:
+        return rings
+
+    out: list[list[tuple[int, int]]] = []
+
+    def shoelace(pts) -> float:
+        total = 0.0
+        n = len(pts)
+        for i in range(n):
+            x0, y0 = pts[i]
+            x1, y1 = pts[(i + 1) % n]
+            total += x0 * y1 - x1 * y0
+        return total / 2
+
+    def add(coords, want_positive: bool):
+        pts = [(int(round(x * SCALE)), int(round(y * SCALE))) for x, y in coords]
+        if len(pts) < 3:
+            return
+        # 统一方向：外环正向、洞反向（前端据此区分）
+        if (shoelace(pts) > 0) != want_positive:
+            pts.reverse()
+        out.append(pts)
+
+    for poly in parts:
+        add(poly.exterior.coords, True)
+        for interior in poly.interiors:
+            add(interior.coords, False)
+    return out or rings
 
 
 def read_dataset_rows(path: Path) -> tuple[list[dict], int]:
@@ -358,7 +426,7 @@ def pack_dataset(spec: dict) -> dict:
     entries = []
     bbox = [1e9, 1e9, -1e9, -1e9]
     for row in leaves:
-        rings = parse_rings(row["polygon"])
+        rings = normalize_rings(parse_rings(row["polygon"]))
         if not rings:
             continue
         for ring in rings:
