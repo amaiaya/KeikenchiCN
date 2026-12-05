@@ -13,6 +13,12 @@
     <span class="sub" id="subtitle">加载中…</span>
     <div class="level-badge"><span>世界等级</span><b id="world-level">–</b></div>
     <div class="spacer"></div>
+    <label class="hdr-toggle" title="把本节点相对上一节点新增的轨迹点用另一种颜色和尺寸画出来">
+      <input type="checkbox" id="chk-point-diff"> 新增轨迹点
+    </label>
+    <label class="hdr-toggle" title="把本节点相对上一节点新增/升级的行政区边界用不同颜色画出来">
+      <input type="checkbox" id="chk-region-highlight"> 新增/升级区界
+    </label>
     <label class="hdr-field" title="底图（默认关闭）">
       底图
       <select id="sel-basemap-top">
@@ -72,12 +78,7 @@
             <button class="btn icon" id="btn-next-date" title="下一期">›</button>
             <span class="date" id="date-label">–</span>
           </div>
-          <div class="row" style="margin-top:2px">
-            <label class="mini" style="width:100%"><input type="checkbox" id="chk-point-diff">
-              高亮本节点新增轨迹点</label>
-            <label class="mini" style="width:100%"><input type="checkbox" id="chk-region-highlight">
-              高亮本节点新增/升级行政区</label>
-          </div>
+
           <canvas id="levelchart" width="580" height="200"></canvas>
           <div id="level-table" style="margin-top:6px;font-size:11.5px;color:var(--muted)"></div>
           <div id="delta-list" style="margin-top:8px"></div>

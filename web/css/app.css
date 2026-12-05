@@ -414,3 +414,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 /* 保存范围里的「更早 / 更晚」，避免选错方向 */
 .hl-earlier { color: #1d4ed8; font-weight: 700; }
 .hl-later { color: #c2410c; font-weight: 700; }
+
+/* 顶栏上的高亮开关：始终可见，不随侧栏滚动 */
+.hdr-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--text); background: #f1f5f9;
+  border: 1px solid var(--panel-border); border-radius: 6px;
+  padding: 5px 9px; cursor: pointer; white-space: nowrap;
+}
+.hdr-toggle:hover { background: #e2e8f0; }
+.hdr-toggle input { margin: 0; }
