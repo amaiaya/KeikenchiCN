@@ -81,14 +81,16 @@ precision highp float;
 in vec2 aLonLat;
 in float aFirst;          // 这个点最早出现在哪个时间节点
 uniform float uSize;
+uniform float uDiffSize;  // 新增点的尺寸
 uniform float uNode;      // 当前选中的节点下标
-uniform float uDiff;      // 1 = 只看「较上一节点新增」的点
+uniform float uDiff;      // 1 = 把「较上一节点新增」的点标成另一种颜色
 out float vFacing;
+out float vNew;
 ${GLSL_PROJECT}
 void main() {
-  bool keep = uDiff > 0.5
-    ? abs(aFirst - uNode) < 0.5      // 差异模式：只画这一期新增的
-    : aFirst <= uNode + 0.5;         // 普通模式：这一期及以前出现的
+  // 这个节点上的点：最早出现在本期或更早
+  bool keep = aFirst <= uNode + 0.5;
+  vNew = abs(aFirst - uNode) < 0.5 ? 1.0 : 0.0;
   if (!keep) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
@@ -99,19 +101,23 @@ void main() {
   vec4 p = projectPoint(aLonLat, facing);
   gl_Position = p;
   vFacing = facing;
-  gl_PointSize = uSize;
+  // 新增点用另一套尺寸，普通点用基础尺寸
+  gl_PointSize = mix(uSize, uDiffSize, vNew * uDiff);
 }`;
 
 const POINT_FS = /* glsl */ `#version 300 es
 precision highp float;
 in float vFacing;
+in float vNew;
 uniform vec4 uColor;
+uniform vec4 uDiffColor;
+uniform float uDiff;
 out vec4 outColor;
 void main() {
   if (vFacing < 0.0) discard;
   vec2 d = gl_PointCoord - vec2(0.5);
   if (dot(d, d) > 0.25) discard;
-  outColor = uColor;
+  outColor = mix(uColor, uDiffColor, vNew * uDiff);
 }`;
 
 const TILE_VS = /* glsl */ `#version 300 es
@@ -433,14 +439,16 @@ export class MapRenderer {
       let q = 0;
       for (let i = 0; i < points.count; i += stride2) first8[q++] = firstSeen[i];
     }
-    if (this.firstBuffer) gl.deleteBuffer(this.firstBuffer);
-    this.firstBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.firstBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, firstSeen || new Uint8Array(points.count), gl.STATIC_DRAW);
-    if (this.coarseFirstBuffer) gl.deleteBuffer(this.coarseFirstBuffer);
-    this.coarseFirstBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.coarseFirstBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, first8 || new Uint8Array(this.coarseCount || 0), gl.STATIC_DRAW);
+    const upload = (buf, data, fallbackLen) => {
+      const gl2 = this.gl;
+      if (buf) gl2.deleteBuffer(buf);
+      const b = gl2.createBuffer();
+      gl2.bindBuffer(gl2.ARRAY_BUFFER, b);
+      gl2.bufferData(gl2.ARRAY_BUFFER, data || new Uint8Array(fallbackLen), gl2.STATIC_DRAW);
+      return b;
+    };
+    this.firstBuffer = upload(this.firstBuffer, firstSeen, points.count);
+    this.coarseFirstBuffer = upload(this.coarseFirstBuffer, first8, this.coarseCount || 0);
     this.hasFirst = !!firstSeen;
   }
 
@@ -931,6 +939,8 @@ export class MapRenderer {
       const zoomLevel = Math.log2(Math.max(view.scale, 1e-6));
       const grow = Math.min(3, 1 + Math.max(0, zoomLevel - 3) * 0.17);
       gl.uniform1f(pp.uniforms.uSize, this.options.pointSize * grow * this.dpr);
+      gl.uniform1f(pp.uniforms.uDiffSize,
+        (this.options.diffSize ?? this.options.pointSize * 1.8) * grow * this.dpr);
       gl.uniform4fv(pp.uniforms.uColor, this.options.pointColor);
       const coarse = !!this.options.lowDetail && this.coarseCount;
       const vaoKey = coarse ? 'pointVaoCoarse' : 'pointVao';
@@ -963,8 +973,8 @@ export class MapRenderer {
       }
       gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 9999);
       gl.uniform1f(pp.uniforms.uDiff, this.pointDiff ? 1 : 0);
-      gl.uniform4fv(pp.uniforms.uColor,
-        this.pointDiff ? (this.options.diffColor || [0.05, 0.85, 0.75, 0.95]) : this.options.pointColor);
+      gl.uniform4fv(pp.uniforms.uColor, this.options.pointColor);
+      gl.uniform4fv(pp.uniforms.uDiffColor, this.options.diffColor || [0.05, 0.85, 0.75, 0.95]);
       gl.bindVertexArray(this[key]);
       if (count > 0) gl.drawArrays(gl.POINTS, start, count);
       gl.bindVertexArray(null);

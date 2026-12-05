@@ -492,7 +492,8 @@ const DEFAULT_APPEARANCE = {
   pointColor: '#db2b1f',
   pointSize: 16,       // 1.6 px
   showPoints: true,
-  diffColor: '#0dd9c0',   // 差异模式下「本期新增」点的颜色
+  diffColor: '#0dd9c0',   // 「本期新增」点的颜色
+  diffSize: 28,           // 2.8 px
   showDiff: false,
 };
 
@@ -529,6 +530,7 @@ function applyAppearance() {
   state.renderer.options.showPoints = ap.showPoints;
   const diff = hexToRgb(ap.diffColor);
   state.renderer.options.diffColor = [diff[0], diff[1], diff[2], 0.95];
+  state.renderer.options.diffSize = ap.diffSize / 10;
   state.renderer.setPointDiff(ap.showDiff);
   state.renderer.options.fillOpacity = 1 - ap.fillOpacity / 100;
 
@@ -539,6 +541,7 @@ function applyAppearance() {
   set('rng-border-width', ap.borderWidth);
   set('inp-point-color', ap.pointColor);
   set('inp-diff-color', ap.diffColor);
+  set('rng-diff-size', ap.diffSize);
   set('rng-point-size', ap.pointSize);
   const chk = el('chk-points');
   if (chk) chk.checked = ap.showPoints;
@@ -581,6 +584,7 @@ function bindAppearance() {
   bindRange('rng-none-alpha', 'noneAlpha');
   bindRange('rng-border-width', 'borderWidth');
   bindRange('rng-point-size', 'pointSize');
+  bindRange('rng-diff-size', 'diffSize');
 
   el('inp-border-color').oninput = (e) => {
     state.appearance.borderColor = e.target.value;

@@ -41,13 +41,9 @@ def node_cells(date, path):
     if not f.exists():
         print(f"  下载 {date} {Path(path).name}")
         cloud.download(path, f)
-    cache = SNAP / f"{date}.cells.npy"
-    if cache.exists():
-        return np.load(cache)
+    # 不落盘缓存：单个快照的格点数组要几十 MB，36 个就是好几个 GB
     cells = sorted(fwss_cells.cells(f))
-    arr = np.array(cells, dtype=np.int64)
-    np.save(cache, arr)
-    return arr
+    return np.array(cells, dtype=np.int64)
 
 
 def main():
@@ -58,6 +54,7 @@ def main():
     print(f"主点 {len(order):,}，区域 {nreg}")
 
     first = np.full(len(order), 65535, dtype=np.uint16)
+    last = np.full(len(order), 0, dtype=np.uint16)
     summary = []
     for node_idx, (date, path) in enumerate(nodes.NODES):
         cells = node_cells(date, path)
@@ -67,6 +64,7 @@ def main():
         ok = keys[pos] == k
         idx = order[pos[ok]]
         first[idx] = np.minimum(first[idx], np.uint16(node_idx))
+        last[idx] = np.maximum(last[idx], np.uint16(node_idx))
         reg = region[idx]
         reg = reg[reg >= 0]
         counts = np.bincount(reg, minlength=nreg)
@@ -76,6 +74,7 @@ def main():
               f"涉及区域 {int((counts > 0).sum()):>5}")
 
     np.save(CACHE / "first_seen.npy", first)
+    np.save(CACHE / "last_seen.npy", last)
     print(f"未匹配到任何节点的点：{int((first == 65535).sum()):,}")
     (CACHE / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
 
