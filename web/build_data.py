@@ -64,13 +64,15 @@ CORE = [
     dict(id="japan", name="日本", group="日本",
          file="border_data/japan/japan_boundaries_wgs.csv",
          levels=[("国家", "all"), ("都道府县", 2), ("市区町村", "leaf")]),
+    dict(id="northkorea", name="朝鲜", group="朝鲜半岛",
+         file="border_data/north_korea/nk_boundaries_wgs.csv",
+         levels=[("国家", "all"), ("道", 2), ("市郡", "leaf")]),
+    dict(id="southkorea", name="韩国", group="朝鲜半岛",
+         file="border_data/south_korea/sk_boundaries_wgs.csv",
+         levels=[("国家", "all"), ("市郡区", "leaf")]),
 ]
 
 EXTRA = [
-    dict(id="southkorea", name="韩国", group="朝鲜半岛",
-         file="border_data/south_korea/sk_boundaries_wgs.csv", levels=[("市郡区", "leaf")]),
-    dict(id="northkorea", name="朝鲜", group="朝鲜半岛",
-         file="border_data/north_korea/nk_boundaries_wgs.csv", levels=[("道", 2), ("市郡", "leaf")]),
     dict(id="vietnam", name="越南", group="东南亚",
          file="border_data/vietnam/vn_2_boundaries_wgs.csv", levels=[("省", 2), ("县郡", "leaf")]),
     dict(id="kazakhstan", name="哈萨克斯坦", group="中亚",
