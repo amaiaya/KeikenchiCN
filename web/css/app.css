@@ -410,3 +410,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
   font-size: 10.5px; color: var(--muted);
   padding-left: 12px; margin: -1px 0 3px;
 }
+
+/* 保存范围里的「更早 / 更晚」，避免选错方向 */
+.hl-earlier { color: #1d4ed8; font-weight: 700; }
+.hl-later { color: #c2410c; font-weight: 700; }

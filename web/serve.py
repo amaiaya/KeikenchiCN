@@ -289,6 +289,10 @@ class Handler(SimpleHTTPRequestHandler):
                 all_dates = sorted(str(d) for d in manifest.get("dates") or [])
                 days = [d for d in all_dates if d <= current] or [current]
                 base = current
+            elif target == "current_and_later":
+                all_dates = sorted(str(d) for d in manifest.get("dates") or [])
+                days = [d for d in all_dates if d >= current] or [current]
+                base = current
             elif target == "dates":
                 days = [str(d) for d in payload.get("dates") or []]
                 base = current
