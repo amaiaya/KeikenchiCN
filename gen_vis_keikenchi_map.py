@@ -26,6 +26,7 @@ from fwss_reader.fwss_reader import extract_fwss_date, find_latest_fwss, read_fw
 csv.field_size_limit(sys.maxsize)
 type_colors = ['#e84c3d', '#d58337', '#f3c218', '#30cc70', '#3598db'] # lived, stayed, visited, alighted, passed
 LABEL_ORDER = ['lived', 'stayed', 'visited', 'alighted', 'passed']
+LABEL_SHORT_CN = ['住居', '宿泊', '訪問', '接地', '通過']
 
 def mercator_forward(lat):
     """
@@ -180,6 +181,13 @@ def read_base_border_csvs(csv_files):
                 if not polys:
                     continue
                 merged = unary_union(polys)
+                # 画图精度下没必要保留厘米级细节，抽稀能大幅加快投影和渲染
+                try:
+                    simplified = merged.simplify(0.003, preserve_topology=True)
+                    if not simplified.is_empty:
+                        merged = simplified
+                except Exception:
+                    pass
                 admin_regions.append({'geom': merged, 'row': row})
 
     if 'gcj' in csv_files[0]:
@@ -268,19 +276,21 @@ def visualize_with_points(admin_regions, points_df=None, show_points=True, sampl
                           point_size=0.5, prefix_name='县级可视化', target_names=None,
                           ignore_names=None, points_within_only=True, fig_width=-1, format='jpg',
                           label_json=None, font_scale=1, hide_never=False, legend_loc='best', projection='m', draw_map=True,
-                          output_csv=None):
+                          output_csv=None, table_rows=None, name_hint=None):
     # 没有传入轨迹点时，禁用所有与点相关的操作
     has_points_df = points_df is not None
     if not has_points_df:
         show_points = False
     # points_df 与 label_json 都没有时，没有任何标签信息（全部未踏）
-    has_labels = has_points_df or bool(label_json)
+    has_labels = has_points_df or bool(label_json) or bool(table_rows)
 
     base_file_names = [prefix_name, f'base-{admin_regions[1]}']
     if has_points_df:
         base_file_names.append(f'path-{points_df[1]}')
         points_df = points_df[0]
         lon_col, lat_col = points_df.columns[0], points_df.columns[1]
+    elif name_hint:
+        base_file_names.append(name_hint)
 
     admin_regions_list = admin_regions[0]
 
@@ -357,7 +367,26 @@ def visualize_with_points(admin_regions, points_df=None, show_points=True, sampl
     NO_LABEL_INDEX = len(LABEL_ORDER)        # 5，未踏
     PASSED_INDEX = LABEL_ORDER.index('passed')
 
-    if has_labels:
+    if table_rows is not None:
+        # 直接用网页那边输出的 CSV（name/count/label），不再自己算点
+        by_name = {row['name']: row for row in table_rows}
+        region_labels = []
+        for idx, region in enumerate(regions):
+            row = by_name.get(region['row']['ext_path'])
+            if row is None:
+                region_labels.append(NO_LABEL_INDEX)
+                continue
+            lbl = (row.get('label') or '').strip()
+            if lbl in LABEL_ORDER:
+                region_labels.append(LABEL_ORDER.index(lbl))
+            elif lbl in LABEL_SHORT_CN:
+                region_labels.append(LABEL_SHORT_CN.index(lbl))
+            else:
+                region_labels.append(NO_LABEL_INDEX)
+            if row.get('count'):
+                n_in_areas[idx] = int(float(row['count']))
+        label_counts = [region_labels.count(i) for i in range(len(legend_labels))]
+    elif has_labels:
         # 加载标签映射
         label_map = load_label_map(label_json, admin_regions_list) if label_json else []
 
@@ -374,7 +403,7 @@ def visualize_with_points(admin_regions, points_df=None, show_points=True, sampl
 
         label_counts = [region_labels.count(i) for i in range(len(legend_labels))]
 
-        if target_names is None:
+        if target_names is None and table_rows is None:
             # 标签短名
             short_labels = [lbl.split('（')[0] for lbl in legend_labels]
             out_csv_name = output_csv or ('_'.join(['经过县区名'] + base_file_names[1:]) + '.csv')
@@ -577,6 +606,7 @@ def load_path_data(date=None, points_file=None, fwss_file=None):
 
 
 def read_border_data(border_type='wgs'):
+    """读取行政区边界；结果按文件修改时间缓存，重复画图不用重新解析和合并几何。"""
     read_list = [
         f'border_data/mainland/china_mainland_boundaries_{border_type}.csv',
         f'border_data/hong_kong/hk_boundaries_{border_type}.csv',
@@ -584,7 +614,22 @@ def read_border_data(border_type='wgs'):
         f'border_data/taiwan/taiwan_town_boundaries_{border_type}.csv',
         f'border_data/japan/japan_boundaries_{border_type}.csv',
     ]
-    return read_base_border_csvs(read_list)
+    import pickle
+    cache = Path('border_data') / f'_regions_{border_type}.pkl'
+    stamp = tuple((str(Path(f)), Path(f).stat().st_mtime) for f in read_list if Path(f).exists())
+    try:
+        if cache.exists() and pickle.loads(cache.read_bytes())[0] == stamp:
+            data = pickle.loads(cache.read_bytes())[1]
+            print(f'读取行政区缓存 {cache}（{len(data[0])} 个）')
+            return data
+    except Exception:
+        pass
+    data = read_base_border_csvs(read_list)
+    try:
+        cache.write_bytes(pickle.dumps((stamp, data)))
+    except Exception:
+        pass
+    return data
 
 
 def discover_history_dates():
@@ -661,6 +706,7 @@ def parse_args():
     parser.add_argument('--labels', help='直接指定 fullname 标签 JSON')
     parser.add_argument('--no-labels', '--ignore-labels', action='store_true', help='忽略已有标签，只生成初步 CSV')
     parser.add_argument('--history', action='store_true', help='根据已有日期 CSV 和 fullname JSON 更新 history')
+    parser.add_argument('--from-csv', help='直接用网页输出的「经过县区名」CSV 画图，不再自己算点')
     parser.add_argument('--no-map', action='store_true', help='只计算结果，不生成地图图片')
     return parser.parse_args()
 
@@ -677,6 +723,25 @@ if __name__ == '__main__':
     border_data = read_border_data()
     if args.history:
         generate_history(border_data)
+        raise SystemExit(0)
+
+    # 新流程：网页那边已经算好「经过县区名」CSV，这里只负责画，不重复算区块填色
+    if args.from_csv:
+        import csv as _csv
+        csv_path = Path(args.from_csv)
+        if not csv_path.exists():
+            raise FileNotFoundError(csv_path)
+        with csv_path.open(encoding='utf-8') as fh:
+            table_rows = list(_csv.DictReader(fh))
+        print(f'从 {csv_path} 读取 {len(table_rows)} 个行政区，跳过点集计算')
+        date = date_argument or ''.join(ch for ch in csv_path.stem if ch.isdigit())[:8] or 'unknown'
+        world_level = visualize_with_points(
+            border_data, table_rows=table_rows, fig_width=200, format='jpg',
+            legend_loc='lower left', draw_map=not args.no_map, name_hint='path-WGS')
+        japan_level = visualize_with_points(
+            border_data, table_rows=table_rows, target_names=['日本'],
+            fig_width=100, format='jpg', draw_map=False, name_hint='path-WGS')
+        update_total_level(date, world_level, japan_level)
         raise SystemExit(0)
 
     date, path_data = load_path_data(

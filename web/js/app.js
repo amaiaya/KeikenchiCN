@@ -142,6 +142,16 @@ async function boot() {
   el('loading').classList.add('hide');
   updateAll();
   loop();
+
+  // 调试/自动化用：把内部状态挂到 window（仅本地排查使用）
+  window.__keikenchi = () => ({
+    date: state.model.date,
+    highlightOn: !!state.appearance.showRegionHighlight,
+    optOn: !!(state.renderer && state.renderer.options.highlightRegions),
+    codes: regionHighlightCodes_cached ? regionHighlightCodes_cached.size : -1,
+    ready: !!(state.model && state.renderer && state.renderer.datasets.length),
+  });
+  window.__keikenchiLib = { state, renderer, refreshRegionHighlight, regionHighlightCodes };
 }
 
 /** 拖动/缩放期间先画低精度轨迹点，停下来再补全，保证交互不卡 */
@@ -782,6 +792,26 @@ async function doSave(mode) {
  * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
  * 直接复用模型里已经算好的有效标签，不重算任何东西。
  */
+/** 某个日期、某个层级下，每个显示区域的有效标签（取所属末级区域里最好的那个） */
+function levelLabelsAt(ds, eff) {
+  const entry = ds.levelCache && ds.levelCache.get(ds.level);
+  if (!entry) return null;
+  const out = new Int8Array(entry.regions);
+  for (let i = 0; i < entry.regions; i++) {
+    let best = NONE_INDEX;
+    for (let k = entry.starts[i]; k < entry.starts[i + 1]; k++) {
+      const v = eff[entry.leaves[k]];
+      if (v < best) best = v;
+    }
+    out[i] = best;
+  }
+  return out;
+}
+
+/**
+ * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
+ * 按「当前显示的层级」统计，所以切层级后也成立；数据直接复用模型算好的有效标签。
+ */
 function regionHighlightCodes() {
   const dates = state.model.availableDates;
   const idx = dates.indexOf(state.model.date);
@@ -789,12 +819,16 @@ function regionHighlightCodes() {
   if (idx <= 0) return map;
   const prev = state.model.ensureEffective(dates[idx - 1]);
   const cur = state.model.ensureEffective(state.model.date);
-  for (const ds of state.renderer.datasets) {
-    const A = prev.get(ds.id);
-    const B = cur.get(ds.id);
+  for (const ds of state.model.datasets) {
+    if (!ds.display) continue;
+    const a0 = prev.get(ds.id);
+    const b0 = cur.get(ds.id);
+    if (!a0 || !b0) continue;
+    const A = levelLabelsAt(ds, a0);
+    const B = levelLabelsAt(ds, b0);
     if (!A || !B) continue;
-    for (let i = 0; i < ds.regions; i++) {
-      if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === 5 ? 1 : 2);
+    for (let i = 0; i < A.length; i++) {
+      if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === NONE_INDEX ? 1 : 2);
     }
   }
   return map;

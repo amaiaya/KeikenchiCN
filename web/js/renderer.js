@@ -64,8 +64,14 @@ void main() {
     int hx = id % uTexW;
     int hy = id / uTexW;
     float code = texelFetch(uHighlightTex, ivec2(hx, hy), 0).r * 255.0;
-    if (code > 1.5) col = uUpgradeColor;
-    else if (code > 0.5) col = uNewColor;
+    if (code < 0.5) {
+      // 第二遍只画新增/升级的区域，其他线段丢到屏幕外
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      vFacing = -1.0;
+      vColor = vec4(0.0);
+      return;
+    }
+    col = code > 1.5 ? uUpgradeColor : uNewColor;
   }
   vColor = col;
   float fa, fb;
@@ -976,21 +982,35 @@ export class MapRenderer {
       gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
       const hl = this.options.highlightRegions && this.highlightTex;
-      gl.uniform1f(lp.uniforms.uHighlightOn, hl ? 1 : 0);
+      gl.uniform1i(lp.uniforms.uTexW, this.regionTexW);
       gl.uniform4fv(lp.uniforms.uNewColor, this.options.newRegionColor || [1, 0.55, 0, 1]);
       gl.uniform4fv(lp.uniforms.uUpgradeColor, this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1]);
-      gl.uniform1i(lp.uniforms.uTexW, this.regionTexW);
-      if (hl) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
-        gl.uniform1i(lp.uniforms.uHighlightTex, 1);
-        gl.activeTexture(gl.TEXTURE0);
-      }
+
+      // 第一遍：所有边界用标准颜色铺一遍
+      gl.uniform1f(lp.uniforms.uHighlightOn, 0);
       for (const ds of this.datasets) {
         const mesh = this.meshes.get(ds.id);
         if (!ds.visible || !mesh || !mesh.segmentCount) continue;
         gl.bindVertexArray(mesh.lineVao);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
+      }
+
+      // 第二遍：只把新增/升级的行政区边界再画一次，盖住下面的标准边界
+      if (hl) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
+        gl.uniform1i(lp.uniforms.uHighlightTex, 1);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.uniform1f(lp.uniforms.uHighlightOn, 1);
+        // 高亮这一遍画粗一点，别被相邻区域的边界压住
+        gl.uniform1f(lp.uniforms.uWidth,
+          this.options.borderWidth * adaptive * this.dpr * (this.options.highlightWidth || 2.4));
+        for (const ds of this.datasets) {
+          const mesh = this.meshes.get(ds.id);
+          if (!ds.visible || !mesh || !mesh.segmentCount) continue;
+          gl.bindVertexArray(mesh.lineVao);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
+        }
       }
       gl.bindVertexArray(null);
     }

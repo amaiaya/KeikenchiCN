@@ -62,3 +62,13 @@ python web/serve.py          # 打开 http://127.0.0.1:8765
 * 朝鲜行政区划：https://github.com/stiles/data/tree/master/north-korea-geography
 * 韩国行政区划：https://github.com/southkorea/southkorea-maps/blob/master/kostat/2018/json/skorea-submunicipalities-2018-geo.json
 * 越南行政区划：https://gisvn.com/ban-do-hanh-chinh-viet-nam
+
+## 画图流程
+
+有新快照时，先用网页那套脚本生成数据（`python web/build_data.py`），它会输出
+`history/经过县区名_base-WGS_path-WGS_YYYYMMDD.csv`；然后直接用这份 CSV 画图，不再重复算区块填色：
+
+```bash
+python gen_vis_keikenchi_map.py --from-csv history/经过县区名_base-WGS_path-WGS_20261123.csv 20261123
+```
+
