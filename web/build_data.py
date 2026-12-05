@@ -433,6 +433,14 @@ def pack_dataset(spec: dict) -> dict:
             "bytes": out_path.stat().st_size,
         })
 
+    if not level_info:
+        print(f"  ! 跳过 {spec['id']}：没有可用的层级")
+        return None
+
+    # 每个层级的节点路径表（含节点 -> 末级索引、标签落点），单独存一份
+    (DATA / f"levels_{spec['id']}.json").write_text(
+        json.dumps(level_paths, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
     # 默认层级：最粗、但确实把地区区分开（>=5 个节点）的那一级
     default_level = next((lv["index"] for lv in level_info if lv["nodes"] >= 5),
                          level_info[-1]["index"])
