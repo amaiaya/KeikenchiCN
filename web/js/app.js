@@ -529,6 +529,7 @@ const DEFAULT_APPEARANCE = {
   pointColor: '#db2b1f',
   pointSize: 16,       // 1.6 px
   showPoints: true,
+  pointAlpha: 85,        // 轨迹点透明度（0–100）
   diffColor: '#0dd9c0',   // 本节点新增轨迹点的颜色
   diffSize: 28,           // 2.8 px
   showDiff: false,
@@ -568,6 +569,7 @@ function applyAppearance() {
   const point = hexToRgb(ap.pointColor);
   state.renderer.options.pointColor = [point[0], point[1], point[2], 0.85];
   state.renderer.options.pointSize = ap.pointSize / 10;
+  state.renderer.options.pointAlpha = ap.pointAlpha / 100;
   state.renderer.options.showPoints = ap.showPoints;
   if (state.model && state.renderer && !regionHighlightCodes_cached.size) refreshRegionHighlight();
   const diff = hexToRgb(ap.diffColor);
@@ -588,6 +590,7 @@ function applyAppearance() {
   set('inp-diff-color', ap.diffColor);
   set('rng-diff-size', ap.diffSize);
   set('rng-point-size', ap.pointSize);
+  set('rng-point-alpha', ap.pointAlpha);
   const chk = el('chk-points');
   if (chk) chk.checked = ap.showPoints;
   const chkDiff = el('chk-point-diff');
@@ -633,6 +636,7 @@ function bindAppearance() {
   bindRange('rng-none-alpha', 'noneAlpha');
   bindRange('rng-border-width', 'borderWidth');
   bindRange('rng-point-size', 'pointSize');
+  bindRange('rng-point-alpha', 'pointAlpha');
   bindRange('rng-diff-size', 'diffSize');
 
   el('inp-border-color').oninput = (e) => {
