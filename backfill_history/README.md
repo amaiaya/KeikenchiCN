@@ -18,7 +18,8 @@ backfill_history/
 ├── assign_regions.py  # 每个轨迹点属于哪个最细一级行政区（一次性，约 4 分钟）
 ├── build_nodes.py     # 逐节点统计区域点数 + 每个点最早出现的节点
 ├── make_history.py    # 生成 history/*.csv 与 add_labels/*_YYYYMMDD.json
-├── snapshots/         # 下载的 .fwss 和解出来的格点（不入库，含真实轨迹）
+├── download_snapshots.py  # 按 nodes.py 的映射把快照重新下载回来
+├── snapshots/         # 下载的 .fwss（不入库，含真实轨迹；跑完就删，按需重下）
 └── cache/             # 中间结果（不入库）
 ```
 
@@ -29,6 +30,16 @@ backfill_history/
 20260614 及其之后的节点已经存在，不再重复生成。
 
 ## 流程
+
+快照文件不长期保留（161 MB，且可在需要时重下）。`nodes.py` 里记着每个节点对应的
+原始路径（库名 + 年月目录 + 带时间戳的文件名），`download_snapshots.py` 据此还原：
+
+```bash
+python3 backfill_history/download_snapshots.py --check   # 看缺哪些
+python3 backfill_history/download_snapshots.py           # 下载缺的（可加 --only 20261123）
+```
+
+然后照旧跑：
 
 ```bash
 python3 backfill_history/assign_regions.py   # 1. 点 -> 行政区（一次性，结果缓存在 cache/）

@@ -37,3 +37,6 @@ border_data/taiwan/research/
 
 # 澎湖微調工具（本地/局域网使用，不同步）
 web/penghu_adjust.html
+
+# 本机排查用的临时脚本一律不入库
+*.ps1

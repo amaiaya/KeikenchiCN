@@ -92,6 +92,8 @@ python web/serve.py --open   # 顺便打开浏览器
 
 - `border_data/**/*_wgs.csv`（只用 WGS，GCJ 忽略）
 - `fwss_reader/loca_YYYYMMDD_wgs.csv`（最新快照，没有就先跑 `update_fwss_and_gen.sh`）
+  —— 打包完成后这批大 CSV 就可以删掉，网页用的 `web/data/points.bin.gz`（KZPT）才是长期保存的那份；
+  画图脚本 `gen_vis_keikenchi_map.py` 也已支持直接读它（`--points-file web/data/points.bin.gz`）
 - `history/经过县区名_base-WGS_path-WGS_*.csv`（每期的标签与轨迹点数量）
 - `add_labels/add_label_list_fullname_*.json`（每期的显式标签）
 - `total_level.json`（等级历史，用来核对）

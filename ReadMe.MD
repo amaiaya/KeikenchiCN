@@ -36,7 +36,9 @@ python gen_vis_keikenchi_map.py --date YYYYMMDD
 
 `gen_vis_keikenchi_map.py` 在找不到对应的 fullname 标签 JSON 时，会直接读取对应的 FWSS（有同日期 CSV 时优先读取 CSV），只生成初步的县区 CSV。标签解析完成后再次执行即可生成最终地图、统计和县区结果。
 
-历史结果可在保留旧 `loca` CSV 时执行 `python gen_vis_keikenchi_map.py --history`，结果写入 `history/`。
+历史结果执行 `python gen_vis_keikenchi_map.py --history` 生成，结果写入 `history/`（不再需要保留旧的 `loca` CSV）。
+
+`loca_*.csv` 只是一次性的中间产物：打包成 `web/data/points.bin.gz` 之后即可删除，需要重画时用 `python gen_vis_keikenchi_map.py --points-file web/data/points.bin.gz`。
 
 
 # 交互版网页地图

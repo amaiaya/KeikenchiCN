@@ -226,6 +226,21 @@ def read_points_csv(csv_file, sampling=-1):
     return [points_df, points_type]
 
 
+def read_points_bin(bin_path, sampling=-1):
+    """直接读取网页用的轨迹点二进制 web/data/points.bin.gz（KZPT），不再依赖 loca CSV。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'backfill_history'))
+    import points_io  # noqa: E402
+
+    lon, lat = points_io.load_points(Path(bin_path))
+    n_points = len(lon)
+    if sampling > 0:
+        lon, lat = lon[::sampling], lat[::sampling]
+        print(f"加载了 {n_points} 个点，抽样为 {len(lon)} 个点，坐标系WGS")
+    else:
+        print(f"加载了 {n_points} 个点，坐标系WGS")
+    return [pd.DataFrame({'longitude': lon, 'latitude': lat}), 'WGS']
+
+
 def read_points_coordinates(coordinates):
     """把 FWSS 解析出的 (longitude, latitude) 坐标转换为轨迹点数据。"""
     points_df = pd.DataFrame(coordinates, columns=['longitude', 'latitude'])
@@ -580,11 +595,13 @@ def find_fwss_for_date(date, fwss_dir='fwss_reader/fwss'):
 
 
 def load_path_data(date=None, points_file=None, fwss_file=None):
-    """优先读取显式输入；没有 loca CSV 时直接读取对应 FWSS。"""
+    """优先读取显式输入；没有 loca CSV 时直接读 web/data 的轨迹点二进制或对应的 FWSS。"""
     if points_file:
         path = Path(points_file)
         if not path.exists():
             raise FileNotFoundError(path)
+        if path.suffix == '.gz':                    # web/data/points.bin.gz
+            return date, read_points_bin(path)
         inferred_date = date_from_loca_path(path)
         resolved_date = date or inferred_date
         if not resolved_date:
@@ -601,11 +618,17 @@ def load_path_data(date=None, points_file=None, fwss_file=None):
         csv_path = Path(f'fwss_reader/loca_{date}_wgs.csv')
         if csv_path.exists():
             return date, read_points_csv(str(csv_path))
+        bin_path = Path('web/data/points.bin.gz')
+        if bin_path.exists():
+            return date, read_points_bin(bin_path)
         snapshot = find_fwss_for_date(date)
         if snapshot:
             return date, read_points_fwss(snapshot)
         raise FileNotFoundError(f"找不到日期 {date} 的 loca CSV 或 FWSS 文件")
 
+    bin_path = Path('web/data/points.bin.gz')
+    if bin_path.exists():
+        return None, read_points_bin(bin_path)
     snapshot = find_latest_fwss()
     return extract_fwss_date(snapshot), read_points_fwss(snapshot)
 
@@ -622,10 +645,11 @@ def read_border_data(border_type='wgs'):
 
 
 def discover_history_dates():
+    # loca CSV 不再保留，历史日期直接看已生成的历史 CSV
     csv_dates = {
         match.group(1)
-        for path in Path('fwss_reader').glob('loca_*_wgs.csv')
-        for match in [re.search(r'loca_(20\d{6})_wgs\.csv$', path.name)]
+        for path in Path('history').glob('经过县区名_*.csv')
+        for match in [re.search(r'_(20\d{6})\.csv$', path.name)]
         if match
     }
     label_dates = {
