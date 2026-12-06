@@ -186,7 +186,7 @@ def read_base_border_csvs(csv_files):
                 if not polys:
                     continue
                 merged = unary_union(polys)
-                # 画图精度下没必要保留厘米级细节，抽稀能大幅加快投影和渲染
+                # 画图精度下没必要保留厘米级细节，抽样能大幅加快投影和渲染
                 try:
                     simplified = merged.simplify(0.003, preserve_topology=True)
                     if not simplified.is_empty:

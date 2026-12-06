@@ -230,7 +230,7 @@ function program(gl, vs, fs) {
   return { program: p, uniforms };
 }
 
-/** 屏幕上大概多少度 = 1 像素；用于按缩放级别抽稀顶点 */
+/** 屏幕上大概多少度 = 1 像素；用于按缩放级别抽样顶点 */
 function pixelDegrees(view) {
   return 1 / Math.max(view.scale, 1e-6);
 }
@@ -473,7 +473,7 @@ export class MapRenderer {
 
     // 多档 LOD：拖动/缩放时按视野内点数挑一档，停下后回到全量
     this.pointsBuffer = upload(this.pointsBuffer, data);
-    this.lods = [1, 4, 12, 32].map((stride) => {
+    this.lods = [1, 32, 128].map((stride) => {
       if (stride === 1) {
         return { stride, buffer: this.pointsBuffer, first: null, count: points.count };
       }
@@ -541,7 +541,7 @@ export class MapRenderer {
   }
 
   // ------------------------------------------------------------------
-  // 几何构建：按当前视野挑选区域并按像素精度抽稀
+  // 几何构建：按当前视野挑选区域并按像素精度抽样
   // ------------------------------------------------------------------
   viewRect(view) {
     if (view.proj === 'globe') return null;
@@ -661,7 +661,7 @@ export class MapRenderer {
         if (parent < 0) continue;
         const group = groupOf.get(parent);
         if (group) group.holes.push(rings[i]);
-        else groups.push({ outer: rings[i], holes: [] });   // 外环被抽稀丢掉时退化成独立区域
+        else groups.push({ outer: rings[i], holes: [] });   // 外环被抽样丢掉时退化成独立区域
       }
 
       // 外环 + 洞：earcut 需要把洞的起点下标单独传给 holeIndices
@@ -738,7 +738,7 @@ export class MapRenderer {
     }
   }
 
-  /** 取一条环（按容差抽稀后）的坐标数组，结果缓存 */
+  /** 取一条环（按容差抽样后）的坐标数组，结果缓存 */
   ringPoints(display, ringIndex, tol) {
     const bucket = tol > 1e-6 ? Math.round(Math.log2(Math.max(tol, 1e-9)) * 2) : 999;
     const key = ringIndex * 2048 + (bucket + 64);
@@ -1047,12 +1047,13 @@ export class MapRenderer {
           fullCount = lowerBound(this.pointsLat, range[1]) - fullStart;
         }
       }
+      // 拖动时按缩放级别选档：z>10（城市级）用全量，5~10 用 1/32，z<5 用 1/128
       const lods = this.lods;
       let lod = lods[0];
       if (this.options.lowDetail) {
-        if (fullCount > 1200000) lod = lods[3];
-        else if (fullCount > 350000) lod = lods[2];
-        else if (fullCount > 80000) lod = lods[1];
+        const z = Math.log2(Math.max(view.scale, 1e-6));
+        if (z <= 5) lod = lods[2];
+        else if (z <= 10) lod = lods[1];
       }
 
       const vaoKey = `lod${lod.stride}${this.hasFirst ? '_f' : ''}`;
