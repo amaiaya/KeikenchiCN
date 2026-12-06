@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js';
-import { View, LabelLayer } from './view.js';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js';
-import { loadPoints, loadPointFirst } from './geo.js';
+import { MapRenderer } from './renderer.js?v=1.04';
+import { View, LabelLayer } from './view.js?v=1.04';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.04';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.04';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.04';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.03';
+const APP_VERSION = '1.04';
 
 const state = {
   manifest: null,
@@ -35,6 +35,8 @@ const state = {
   labels: null,
   palette: DEFAULT_COLORS.map((c) => c.slice()),
   hiddenLabels: new Set(),
+  frameCount: 0,
+  lastError: '',
   hovered: null,
   selected: null,
   needsRender: true,
@@ -272,6 +274,7 @@ function loop() {
     if (state.needsRender) {
       state.needsRender = false;
       const view = state.view.view;
+      state.frameCount = (state.frameCount || 0) + 1;
       try {
         state.renderer.draw(view);
         state.labels.render(state.view, state.model);
@@ -294,6 +297,15 @@ function loop() {
 let lastViewInfo = '';
 function updateViewInfo() {
   const v = state.view;
+  const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
+  // 帧计数和错误提示每帧都刷新，方便判断主循环是否还在跑
+  set('vinfo-frames', String(state.frameCount || 0));
+  const errRow = el('vinfo-err-row');
+  if (errRow) {
+    errRow.style.display = state.lastError ? '' : 'none';
+    if (state.lastError) set('vinfo-err', String(state.lastError).slice(0, 60));
+  }
+
   let tris = 0;
   for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
   const lon = v.centerLon;
@@ -301,7 +313,6 @@ function updateViewInfo() {
   const key = `${v.zoom.toFixed(2)}|${Math.round(tris)}|${lon.toFixed(3)}|${lat.toFixed(3)}`;
   if (key === lastViewInfo) return;
   lastViewInfo = key;
-  const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
   set('vinfo-z', v.zoom.toFixed(2));
   set('vinfo-tris', Math.round(tris).toLocaleString());
   set('vinfo-lon', `${lon >= 0 ? 'E' : 'W'} ${Math.abs(lon).toFixed(3)}°`);

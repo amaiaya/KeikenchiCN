@@ -63,6 +63,8 @@
           <div class="row"><label>三角面</label><span id="vinfo-tris" class="vinfo">–</span></div>
           <div class="row"><label>中心经度</label><span id="vinfo-lon" class="vinfo">–</span></div>
           <div class="row"><label>中心纬度</label><span id="vinfo-lat" class="vinfo">–</span></div>
+          <div class="row"><label>帧计数</label><span id="vinfo-frames" class="vinfo">–</span></div>
+          <div class="row" id="vinfo-err-row" style="display:none"><label>最近错误</label><span id="vinfo-err" class="vinfo" style="color:#b91c1c">–</span></div>
         </div>
       </section>
 
@@ -140,7 +142,7 @@
       <canvas id="map"></canvas>
       <div id="labels"></div>
       <div id="hovercard"></div>
-      <div id="hud" class="hud">v1.03 · @AmaiAya</div>
+      <div id="hud" class="hud">v1.04 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -212,6 +214,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=1.04"></script>
 </body>
 </html>
