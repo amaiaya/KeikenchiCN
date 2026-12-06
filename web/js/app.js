@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.02';
+const APP_VERSION = '1.03';
 
 const state = {
   manifest: null,
@@ -1021,7 +1021,7 @@ function applyRegionHighlight() {
   if (!state.renderer) return;
   const on = state.appearance.showRegionHighlight;
   state.renderer.options.highlightRegions = on;
-  state.renderer.setHighlight(on ? (gid) => regionHighlightCodes_cached.get(gid) || 0 : null);
+  state.renderer.setHighlightCodes(on ? regionHighlightCodes_cached : null);
 }
 
 let regionHighlightCodes_cached = new Map();

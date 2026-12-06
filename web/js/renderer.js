@@ -46,34 +46,10 @@ precision highp float;
 in vec2 aA;
 in vec2 aB;
 in vec2 aCorner;
-in float aGid;                 // 这条边属于哪个区域（全局下标）
 uniform float uWidth;
-uniform sampler2D uHighlightTex;
-uniform int uTexW;
-uniform float uHighlightOn;
-uniform vec4 uColor;
-uniform vec4 uNewColor;
-uniform vec4 uUpgradeColor;
 out float vFacing;
-out vec4 vColor;
 ${GLSL_PROJECT}
 void main() {
-  vec4 col = uColor;
-  if (uHighlightOn > 0.5) {
-    int id = int(aGid + 0.5);
-    int hx = id % uTexW;
-    int hy = id / uTexW;
-    float code = texelFetch(uHighlightTex, ivec2(hx, hy), 0).r * 255.0;
-    if (code < 0.5) {
-      // 第二遍只画新增/升级的区域，其他线段丢到屏幕外
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      vFacing = -1.0;
-      vColor = vec4(0.0);
-      return;
-    }
-    col = code > 1.5 ? uUpgradeColor : uNewColor;
-  }
-  vColor = col;
   float fa, fb;
   vec4 pa = projectPoint(aA, fa);
   vec4 pb = projectPoint(aB, fb);
@@ -93,11 +69,11 @@ void main() {
 const LINE_FS = /* glsl */ `#version 300 es
 precision highp float;
 in float vFacing;
-in vec4 vColor;
+uniform vec4 uColor;
 out vec4 outColor;
 void main() {
   if (vFacing < 0.0) discard;
-  outColor = vColor;
+  outColor = uColor;
 }`;
 
 const POINT_VS = /* glsl */ `#version 300 es
@@ -409,25 +385,9 @@ export class MapRenderer {
     this.builtKey = '';
   }
 
-  /** 标记哪些区域的边界要高亮：codeOf(globalId) → 0/1/2 */
-  setHighlight(codeOf) {
-    const data = this.highlightData;
-    if (!data) return;
-    data.fill(0);
-    if (codeOf) {
-      for (const ds of this.datasets) {
-        if (!ds.visible || !ds.display) continue;
-        const n = ds.display.geo.nRegions;
-        for (let i = 0; i < n; i++) {
-          const code = codeOf(ds.idOffset + i);
-          if (code) data[(ds.idOffset + i) * 4] = code;
-        }
-      }
-    }
-    const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.regionTexW, this.regionTexH,
-                     gl.RGBA, gl.UNSIGNED_BYTE, data);
+  /** 标记哪些区域的边界要高亮：codes = Map<区域全局下标, 1(新增)|2(升级)> */
+  setHighlightCodes(codes) {
+    this.highlightCodes = codes || null;
     this.needsRender = true;
   }
 
@@ -661,6 +621,7 @@ export class MapRenderer {
     const ringParent = display.geo.ringParent;
     const verts = [];
     const segs = [];
+    const regionSegs = new Map();   // 区域全局下标 -> [起始线段, 线段数]
     const idxs = [];
     if (buildRect && lon.length) {
       const [x0, y0, x1, y1] = buildRect;
@@ -718,14 +679,16 @@ export class MapRenderer {
         }
       }
 
-      // 边界线段：外环和洞都要画（每条带区域 id，用来上高亮色）
+      // 边界线段：外环和洞都要画；记住这个区域占用的线段区间，高亮时按区间重画
+      const segStart = segs.length / 4;
       for (const pts of rings) {
         const n = pts.length / 2;
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
-          segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1], gid);
+          segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1]);
         }
       }
+      if (segs.length / 4 > segStart) regionSegs.set(gid, [segStart, segs.length / 4 - segStart]);
     }
 
     let mesh = existing;
@@ -742,10 +705,11 @@ export class MapRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, fillData, gl.DYNAMIC_DRAW);
     mesh.vertexCount = fillData.length / 3;
 
+    mesh.regionSegs = regionSegs;
     const segData = new Float32Array(segs);
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, segData, gl.DYNAMIC_DRAW);
-    mesh.segmentCount = segData.length / 5;
+    mesh.segmentCount = segData.length / 4;
 
     if (!mesh.fillVao) {
       mesh.fillVao = gl.createVertexArray();
@@ -761,14 +725,11 @@ export class MapRenderer {
       gl.bindVertexArray(mesh.lineVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
       gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
       gl.vertexAttribDivisor(0, 1);
       gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
       gl.vertexAttribDivisor(1, 1);
-      gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 20, 16);
-      gl.vertexAttribDivisor(3, 1);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
@@ -1027,36 +988,52 @@ export class MapRenderer {
       gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
       // 拖动/缩放期间跳过高亮那一遍，避免多一次全量边界绘制
-      const hl = this.options.highlightRegions && this.highlightTex && !this.options.lowDetail;
-      gl.uniform1i(lp.uniforms.uTexW, this.regionTexW);
+      const hl = this.options.highlightRegions && !this.options.lowDetail
+        && this.highlightCodes && this.highlightCodes.size;
       gl.uniform4fv(lp.uniforms.uNewColor, this.options.newRegionColor || [1, 0.55, 0, 1]);
       gl.uniform4fv(lp.uniforms.uUpgradeColor, this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1]);
 
+      const bindRange = (mesh, startSeg) => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, startSeg * 16);
+        gl.vertexAttribDivisor(0, 1);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, startSeg * 16 + 8);
+        gl.vertexAttribDivisor(1, 1);
+      };
+
       // 第一遍：所有边界用标准颜色铺一遍
-      gl.uniform1f(lp.uniforms.uHighlightOn, 0);
       for (const ds of this.datasets) {
         const mesh = this.meshes.get(ds.id);
         if (!ds.visible || !mesh || !mesh.segmentCount) continue;
         gl.bindVertexArray(mesh.lineVao);
+        bindRange(mesh, 0);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
       }
 
       // 第二遍：只把新增/升级的行政区边界再画一次，盖住下面的标准边界
       if (hl) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
-        gl.uniform1i(lp.uniforms.uHighlightTex, 1);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.uniform1f(lp.uniforms.uHighlightOn, 1);
-        // 高亮这一遍画粗一点，别被相邻区域的边界压住
         gl.uniform1f(lp.uniforms.uWidth,
           this.options.borderWidth * adaptive * this.dpr * (this.options.highlightWidth || 2.4));
+        const newColor = this.options.newRegionColor || [1, 0.55, 0, 1];
+        const upColor = this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1];
         for (const ds of this.datasets) {
           const mesh = this.meshes.get(ds.id);
-          if (!ds.visible || !mesh || !mesh.segmentCount) continue;
-          gl.bindVertexArray(mesh.lineVao);
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
+          if (!ds.visible || !mesh || !mesh.regionSegs) continue;
+          let bound = false;
+          for (const [gid, code] of this.highlightCodes) {
+            const range = mesh.regionSegs.get(gid);
+            if (!range) continue;
+            if (!bound) { gl.bindVertexArray(mesh.lineVao); bound = true; }
+            bindRange(mesh, range[0]);
+            gl.uniform4fv(lp.uniforms.uColor, code === 1 ? newColor : upColor);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, range[1]);
+          }
+          if (bound) gl.bindVertexArray(null);
         }
+        gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
+        gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       }
       gl.bindVertexArray(null);
     }
