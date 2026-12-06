@@ -31,3 +31,6 @@ backfill_history/*.log
 
 # matplotlib 字体缓存
 .mplconfig/
+
+# 鄉鎮界線調查產物（本地參考，不同步）
+border_data/taiwan/research/
