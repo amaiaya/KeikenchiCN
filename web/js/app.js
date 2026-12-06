@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.01';
+const APP_VERSION = '1.02';
 
 const state = {
   manifest: null,
@@ -147,6 +147,34 @@ async function boot() {
   view.onChange = () => { markMoving(); syncHash(); };
   view._proj = { screenToLonLat };
 
+  // WebGL 上下文丢失/恢复
+  renderer.onContextLost = () => {
+    toast('图形上下文丢失，正在尝试恢复…', true);
+    setTimeout(() => {
+      if (!state.renderer || !state.renderer.contextLost) return;
+      // 没能自动恢复：有未保存修改时先提醒，避免直接刷新把它们丢掉
+      if (state.model.hasEdits()) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:99;'
+          + 'background:#fff8e5;border:1px solid #f0b429;color:#92400e;padding:8px 14px;border-radius:8px;'
+          + 'font-size:13px;display:flex;gap:12px;align-items:center';
+        bar.innerHTML = '<span>图形上下文丢失，需要刷新页面；<b>未保存的修改会丢失</b></span>'
+          + '<button class="btn" id="ctx-reload">立即刷新</button>';
+        document.body.appendChild(bar);
+        bar.querySelector('#ctx-reload').onclick = () => location.reload();
+      } else {
+        location.reload();
+      }
+    }, 3000);
+  };
+  renderer.onRestored = () => {
+    renderer.setDatasets(state.model.datasets);
+    renderer.setPalette(state.palette);
+    refreshLabels();
+    refreshRegionHighlight();
+    state.needsRender = true;
+  };
+
   el('loading').classList.add('hide');
   const hud = el('hud');
   if (hud) hud.textContent = `v${APP_VERSION} · @AmaiAya`;
@@ -200,6 +228,34 @@ async function changeLevel(ds, index) {
   const info = ds.levels.find((lv) => lv.index === index);
   setLoading(`读取 ${ds.name} 的${info ? info.name : ''}边界…`);
   await ensureLevel(ds);
+  // WebGL 上下文丢失/恢复
+  renderer.onContextLost = () => {
+    toast('图形上下文丢失，正在尝试恢复…', true);
+    setTimeout(() => {
+      if (!state.renderer || !state.renderer.contextLost) return;
+      // 没能自动恢复：有未保存修改时先提醒，避免直接刷新把它们丢掉
+      if (state.model.hasEdits()) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:99;'
+          + 'background:#fff8e5;border:1px solid #f0b429;color:#92400e;padding:8px 14px;border-radius:8px;'
+          + 'font-size:13px;display:flex;gap:12px;align-items:center';
+        bar.innerHTML = '<span>图形上下文丢失，需要刷新页面；<b>未保存的修改会丢失</b></span>'
+          + '<button class="btn" id="ctx-reload">立即刷新</button>';
+        document.body.appendChild(bar);
+        bar.querySelector('#ctx-reload').onclick = () => location.reload();
+      } else {
+        location.reload();
+      }
+    }, 3000);
+  };
+  renderer.onRestored = () => {
+    renderer.setDatasets(state.model.datasets);
+    renderer.setPalette(state.palette);
+    refreshLabels();
+    refreshRegionHighlight();
+    state.needsRender = true;
+  };
+
   el('loading').classList.add('hide');
   state.model.recompute();
   refreshLabels();
@@ -456,7 +512,35 @@ function buildUI() {
       setLoading(`恢复默认层级：${ds.name}…`);
       await ensureLevel(ds);
     }
-    el('loading').classList.add('hide');
+    // WebGL 上下文丢失/恢复
+  renderer.onContextLost = () => {
+    toast('图形上下文丢失，正在尝试恢复…', true);
+    setTimeout(() => {
+      if (!state.renderer || !state.renderer.contextLost) return;
+      // 没能自动恢复：有未保存修改时先提醒，避免直接刷新把它们丢掉
+      if (state.model.hasEdits()) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:99;'
+          + 'background:#fff8e5;border:1px solid #f0b429;color:#92400e;padding:8px 14px;border-radius:8px;'
+          + 'font-size:13px;display:flex;gap:12px;align-items:center';
+        bar.innerHTML = '<span>图形上下文丢失，需要刷新页面；<b>未保存的修改会丢失</b></span>'
+          + '<button class="btn" id="ctx-reload">立即刷新</button>';
+        document.body.appendChild(bar);
+        bar.querySelector('#ctx-reload').onclick = () => location.reload();
+      } else {
+        location.reload();
+      }
+    }, 3000);
+  };
+  renderer.onRestored = () => {
+    renderer.setDatasets(state.model.datasets);
+    renderer.setPalette(state.palette);
+    refreshLabels();
+    refreshRegionHighlight();
+    state.needsRender = true;
+  };
+
+  el('loading').classList.add('hide');
     state.model.recompute();
     refreshDisplayLabels();
     renderDatasetList();
@@ -530,7 +614,35 @@ function renderDatasetList() {
       if (ds.visible && !ds.display) {
         setLoading(`读取 ${ds.name} 的边界…`);
         await ensureLevel(ds);
-        el('loading').classList.add('hide');
+        // WebGL 上下文丢失/恢复
+  renderer.onContextLost = () => {
+    toast('图形上下文丢失，正在尝试恢复…', true);
+    setTimeout(() => {
+      if (!state.renderer || !state.renderer.contextLost) return;
+      // 没能自动恢复：有未保存修改时先提醒，避免直接刷新把它们丢掉
+      if (state.model.hasEdits()) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:99;'
+          + 'background:#fff8e5;border:1px solid #f0b429;color:#92400e;padding:8px 14px;border-radius:8px;'
+          + 'font-size:13px;display:flex;gap:12px;align-items:center';
+        bar.innerHTML = '<span>图形上下文丢失，需要刷新页面；<b>未保存的修改会丢失</b></span>'
+          + '<button class="btn" id="ctx-reload">立即刷新</button>';
+        document.body.appendChild(bar);
+        bar.querySelector('#ctx-reload').onclick = () => location.reload();
+      } else {
+        location.reload();
+      }
+    }, 3000);
+  };
+  renderer.onRestored = () => {
+    renderer.setDatasets(state.model.datasets);
+    renderer.setPalette(state.palette);
+    refreshLabels();
+    refreshRegionHighlight();
+    state.needsRender = true;
+  };
+
+  el('loading').classList.add('hide');
       }
       state.needsRender = true;
       refreshDisplayLabels();

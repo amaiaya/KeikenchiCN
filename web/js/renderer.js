@@ -286,17 +286,9 @@ function lowerBound(arr, value) {
 }
 
 export class MapRenderer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', {
-      antialias: true,
-      alpha: false,
-      preserveDrawingBuffer: true,
-      powerPreference: 'high-performance',
-    });
-    if (!gl) throw new Error('当前浏览器不支持 WebGL2');
-    this.gl = gl;
-
+  /** 创建所有 GL 资源；上下文丢失恢复后也走这里重建 */
+  initGL() {
+    const gl = this.gl;
     this.fillProg = program(gl, FILL_VS, FILL_FS);
     this.lineProg = program(gl, LINE_VS, LINE_FS);
     this.pointProg = program(gl, POINT_VS, POINT_FS);
@@ -317,6 +309,33 @@ export class MapRenderer {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.diskBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(circle), gl.STATIC_DRAW);
+
+  }
+
+  constructor(canvas) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl2', {
+      antialias: true,
+      alpha: false,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) throw new Error('当前浏览器不支持 WebGL2');
+    this.gl = gl;
+    this.contextLost = false;
+    this.initGL();
+
+    // 移动端切层级/底图时 WebGL 上下文可能被系统回收：先阻止默认行为，等恢复后重建全部资源，
+    // 否则画布会一直停在最后一帧（看着像“卡死”，其实视图还在变）
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.onContextLost?.();
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      this.afterRestore();
+    }, false);
 
     this.datasets = [];
     this.points = null;
@@ -452,6 +471,26 @@ export class MapRenderer {
   setPointDiff(on) {
     this.pointDiff = !!on;
     this.needsRender = true;
+  }
+
+  /** 上下文恢复后重建所有 GL 资源 */
+  afterRestore() {
+    this.initGL();
+    this.meshes = new Map();
+    this.builtKey = '';
+    this.builtRect = null;
+    this.lodVaos = new Map();
+    this.lods = null;
+    this.regionTex = null;
+    this.regionData = null;
+    this.highlightTex = null;
+    this.highlightData = null;
+    this.tiles?.clear();
+    this.tileMeshCache?.clear();
+    this.tileAttribs?.clear();
+    if (this.points) this.setPoints(this.points, this.firstSeen);
+    this.needsRender = true;
+    this.onRestored?.();
   }
 
   setPoints(points, firstSeen = null) {
@@ -931,6 +970,7 @@ export class MapRenderer {
     const gl = this.gl;
     // 拖动/缩放过程中不重建网格（一次重建要几十到几百毫秒，正是卡顿的来源）：
     // 预构建范围留了 60% 余量，短距离拖动够用；只有在视野完全跑出已建范围时才强制重建。
+    if (this.contextLost) return;
     if (this.shouldRebuild(view)) {
       const moving = this.options.lowDetail;
       if (!moving || this.viewOutsideBuilt(view)) this.rebuild(view);
