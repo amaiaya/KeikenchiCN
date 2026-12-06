@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.05';
-import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.05';
+import earcut from './vendor/earcut.js?v=1.07';
+import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.07';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -552,15 +552,6 @@ export class MapRenderer {
     return [view.center[0] - halfW, view.center[1] - halfH, view.center[0] + halfW, view.center[1] + halfH];
   }
 
-  /** 当前视野是否已经完全跑出已构建的范围（这种情况下即使正在拖动也必须重建） */
-  viewOutsideBuilt(view) {
-    const b = this.builtRect;
-    if (!b) return true;
-    const rect = this.viewRect(view);
-    if (!rect) return true;
-    return rect[2] < b[0] || rect[0] > b[2] || rect[3] < b[1] || rect[1] > b[3];
-  }
-
   shouldRebuild(view) {
     if (view.proj === 'globe') {
       return this.builtKey !== `globe|${Math.round(Math.log2(view.scale) * 4)}`;
@@ -935,10 +926,7 @@ export class MapRenderer {
     // 拖动/缩放过程中不重建网格（一次重建要几十到几百毫秒，正是卡顿的来源）：
     // 预构建范围留了 60% 余量，短距离拖动够用；只有在视野完全跑出已建范围时才强制重建。
     if (this.contextLost) return;
-    if (this.shouldRebuild(view)) {
-      const moving = this.options.lowDetail;
-      if (!moving || this.viewOutsideBuilt(view)) this.rebuild(view);
-    }
+    if (this.shouldRebuild(view)) this.rebuild(view);
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.disable(gl.DEPTH_TEST);
