@@ -225,6 +225,7 @@ export class View {
       pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       try { canvas.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
       if (pointers.size === 1) {
+        pinch = null;
         dragging = true;
         moved = 0;
         lastX = e.offsetX;
@@ -285,6 +286,28 @@ export class View {
     };
     canvas.addEventListener('pointerup', release);
     canvas.addEventListener('pointercancel', release);
+    canvas.addEventListener('lostpointercapture', release);
+
+    // 页面切走、失焦时把触摸状态清干净，避免残留指针让后续手势失效
+    const resetPointers = () => {
+      pointers.clear();
+      dragging = false;
+      pinch = null;
+      canvas.style.cursor = '';
+    };
+    window.addEventListener('blur', resetPointers);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) resetPointers();
+    });
+    canvas.addEventListener('touchstart', (e) => {
+      // 兜底：没有收到 pointerdown（比如被原生控件打断后）时，用原始 touch 事件重建状态
+      const live = e.touches.length;
+      if (live === 1 && pointers.size > 1) {
+        pointers.clear();
+        dragging = false;
+        pinch = null;
+      }
+    }, { passive: true });
 
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();

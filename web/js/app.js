@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.00';
+const APP_VERSION = '1.01';
 
 const state = {
   manifest: null,
@@ -211,20 +211,28 @@ async function changeLevel(ds, index) {
 // 渲染循环
 // ---------------------------------------------------------------------------
 function loop() {
-  if (state.resize) state.resize();
-  if (state.needsRender) {
-    state.needsRender = false;
-    const view = state.view.view;
-    try {
-      state.renderer.draw(view);
-      state.labels.render(state.view, state.model);
-      updateViewInfo();
-    } catch (err) {
-      console.error(err);
-      toast(`渲染出错：${err.message}`, true);
+  try {
+    if (state.resize) state.resize();
+    if (state.needsRender) {
+      state.needsRender = false;
+      const view = state.view.view;
+      try {
+        state.renderer.draw(view);
+        state.labels.render(state.view, state.model);
+        updateViewInfo();
+      } catch (err) {
+        console.error(err);
+        state.lastError = String(err && err.message || err);
+        toast(`渲染出错：${err.message}`, true);
+      }
     }
+  } catch (err) {
+    // 任何意外都不能让这个循环停掉，否则整个地图就“卡死”了（顶栏和点击仍然正常）
+    console.error(err);
+    state.lastError = String(err && err.message || err);
+  } finally {
+    requestAnimationFrame(loop);
   }
-  requestAnimationFrame(loop);
 }
 
 let lastViewInfo = '';
