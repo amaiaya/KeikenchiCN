@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.04';
-import { View, LabelLayer } from './view.js?v=1.04';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.04';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.04';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.04';
+import { MapRenderer } from './renderer.js?v=1.05';
+import { View, LabelLayer } from './view.js?v=1.05';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.05';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.05';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.05';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.04';
+const APP_VERSION = '1.05';
 
 const state = {
   manifest: null,
@@ -270,7 +270,7 @@ async function changeLevel(ds, index) {
 // ---------------------------------------------------------------------------
 function loop() {
   try {
-    if (state.resize) state.resize();
+    if (typeof state.resize === 'function') state.resize();
     if (state.needsRender) {
       state.needsRender = false;
       const view = state.view.view;
@@ -514,7 +514,8 @@ function buildUI() {
   el('btn-sidebar').onclick = () => {
     const hidden = sidebar.classList.toggle('collapsed');
     try { localStorage.setItem(SIDEBAR_KEY, hidden ? 'hidden' : 'shown'); } catch (e) { /* 忽略 */ }
-    state.resize = true;
+    resize();
+    state.needsRender = true;
   };
 
   el('btn-reset-levels').onclick = async () => {

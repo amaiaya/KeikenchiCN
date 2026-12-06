@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.04';
-import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.04';
+import earcut from './vendor/earcut.js?v=1.05';
+import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.05';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -60,7 +60,10 @@ void main() {
   float len = length(d);
   vec2 dir = len > 0.0001 ? d / len : vec2(1.0, 0.0);
   vec2 nrm = vec2(-dir.y, dir.x);
-  vec2 pos = mix(sa, sb, aCorner.x) + nrm * aCorner.y * (uWidth * 0.5);
+  // 每段两头各延长半个线宽：相邻线段在拐角处互相重叠，线宽较大时不会露出一块块矩形
+  vec2 sa2 = sa - dir * (uWidth * 0.5);
+  vec2 sb2 = sb + dir * (uWidth * 0.5);
+  vec2 pos = mix(sa2, sb2, aCorner.x) + nrm * aCorner.y * (uWidth * 0.5);
   vFacing = min(fa, fb);
   if (len < 0.0001) { pos = vec2(-1e6); }
   gl_Position = pixelToClip(pos);
