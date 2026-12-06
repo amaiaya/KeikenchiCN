@@ -371,8 +371,6 @@ function buildUI() {
 
   // 底图
   el('sel-basemap').onchange = (e) => setBasemap(e.target.value);
-  const topSel = el('sel-basemap-top');
-  if (topSel) topSel.onchange = (e) => setBasemap(e.target.value);
   el('chk-attrib').onchange = (e) => {
     el('attrib').style.display = e.target.checked && el('attrib').innerHTML ? '' : 'none';
   };
@@ -385,12 +383,20 @@ function buildUI() {
   bindAppearance();
 
   // 时间轴
-  const slider = el('rng-date');
-  slider.max = String(state.model.availableDates.length - 1);
-  slider.value = String(state.model.availableDates.length - 1);
-  slider.oninput = () => gotoDate(Number(slider.value));
+  const maxIndex = String(state.model.availableDates.length - 1);
+  for (const id of ['rng-date', 'rng-date-top']) {
+    const slider = el(id);
+    if (!slider) continue;
+    slider.max = maxIndex;
+    slider.value = maxIndex;
+    slider.oninput = () => gotoDate(Number(slider.value));
+  }
   el('btn-prev-date').onclick = () => stepDate(-1);
   el('btn-next-date').onclick = () => stepDate(1);
+  const prevTop = el('btn-prev-date-top');
+  const nextTop = el('btn-next-date-top');
+  if (prevTop) prevTop.onclick = () => stepDate(-1);
+  if (nextTop) nextTop.onclick = () => stepDate(1);
 
   // 顶栏
   el('btn-reset-view').onclick = () => {
@@ -691,7 +697,7 @@ function setBasemap(key, remember = true) {
     try { localStorage.setItem(BASEMAP_KEY, realKey); } catch { /* 忽略 */ }
   }
   state.renderer.setTileSource(cfg.url);
-  for (const id of ['sel-basemap', 'sel-basemap-top']) {
+  for (const id of ['sel-basemap']) {
     const node = el(id);
     if (node) node.value = realKey;
   }
@@ -900,7 +906,12 @@ function updateAll() {
   el('world-level').textContent = levels.world[0].toLocaleString();
   el('date-label').textContent = model.date;
   const nodeIndex = model.availableDates.indexOf(model.date);
-  el('rng-date').value = String(nodeIndex);
+  for (const id of ['rng-date', 'rng-date-top']) {
+    const node = el(id);
+    if (node) node.value = String(nodeIndex);
+  }
+  const topDate = el('date-label-top');
+  if (topDate) topDate.textContent = model.date;
   if (nodeIndex >= 0) state.renderer.setPointNode(nodeIndex);
   el('subtitle').textContent =
     `快照 ${state.manifest.points?.date || ''} · ${model.datasets.reduce((s, d) => s + d.regions, 0)} 个区县 · ${model.date}`;
