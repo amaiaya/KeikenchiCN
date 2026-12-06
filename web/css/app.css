@@ -485,3 +485,6 @@ header .btn { flex: none; }
 header { flex-wrap: wrap; height: auto; min-height: 52px; padding-top: 6px; padding-bottom: 6px; row-gap: 6px; }
 .level-badge > span, .level-badge > b { white-space: nowrap; flex: none; }
 @media (max-width: 1500px) { header .sub { display: none; } }
+
+/* 侧栏「视图信息」里的数值 */
+.vinfo { font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; margin-left: auto; }

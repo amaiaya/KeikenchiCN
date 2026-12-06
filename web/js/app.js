@@ -24,6 +24,9 @@ const BASEMAPS = {
   },
 };
 
+// 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
+const APP_VERSION = '1.00';
+
 const state = {
   manifest: null,
   model: null,
@@ -145,6 +148,9 @@ async function boot() {
   view._proj = { screenToLonLat };
 
   el('loading').classList.add('hide');
+  const hud = el('hud');
+  if (hud) hud.textContent = `v${APP_VERSION} · @AmaiAya`;
+  updateViewInfo();
   updateAll();
   loop();
 
@@ -212,18 +218,30 @@ function loop() {
     try {
       state.renderer.draw(view);
       state.labels.render(state.view, state.model);
-      const hud = el('hud');
-      if (hud) {
-        let tris = 0;
-        for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
-        hud.textContent = `z ${state.view.zoom.toFixed(2)} · ${state.view.proj} · ${Math.round(tris).toLocaleString()} 三角面`;
-      }
+      updateViewInfo();
     } catch (err) {
       console.error(err);
       toast(`渲染出错：${err.message}`, true);
     }
   }
   requestAnimationFrame(loop);
+}
+
+let lastViewInfo = '';
+function updateViewInfo() {
+  const v = state.view;
+  let tris = 0;
+  for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
+  const lon = v.centerLon;
+  const lat = v.centerLat;
+  const key = `${v.zoom.toFixed(2)}|${Math.round(tris)}|${lon.toFixed(3)}|${lat.toFixed(3)}`;
+  if (key === lastViewInfo) return;
+  lastViewInfo = key;
+  const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
+  set('vinfo-z', v.zoom.toFixed(2));
+  set('vinfo-tris', Math.round(tris).toLocaleString());
+  set('vinfo-lon', `${lon >= 0 ? 'E' : 'W'} ${Math.abs(lon).toFixed(3)}°`);
+  set('vinfo-lat', `${lat >= 0 ? 'N' : 'S'} ${Math.abs(lat).toFixed(3)}°`);
 }
 
 function refreshDisplayLabels() {
