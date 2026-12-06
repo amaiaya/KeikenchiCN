@@ -529,7 +529,7 @@ const DEFAULT_APPEARANCE = {
   pointColor: '#db2b1f',
   pointSize: 16,       // 1.6 px
   showPoints: true,
-  pointAlpha: 85,        // 轨迹点透明度（0–100）
+  pointAlpha: 15,        // 轨迹点透明度（0=不透明，100=全透明）
   diffColor: '#0dd9c0',   // 本节点新增轨迹点的颜色
   diffSize: 28,           // 2.8 px
   showDiff: false,
@@ -538,6 +538,8 @@ const DEFAULT_APPEARANCE = {
   upgradeRegionColor: '#9333ea',// 升级：紫
 
 };
+
+const APPEARANCE_VERSION = 2;   // v2：pointAlpha 改为「透明度」（越大越透明）
 
 function loadAppearance() {
   let saved = {};
@@ -548,12 +550,18 @@ function loadAppearance() {
   for (const key of Object.keys(DEFAULT_APPEARANCE)) {
     if (saved[key] !== undefined) out[key] = saved[key];
   }
+  // v1 存的是 alpha（越大越不透明），换成新的透明度语义：100 - 旧值
+  if (saved.v !== APPEARANCE_VERSION && saved.pointAlpha !== undefined) {
+    out.pointAlpha = Math.round(100 - saved.pointAlpha);
+  }
   if (!Array.isArray(out.colors) || out.colors.length !== 6) out.colors = [...DEFAULT_APPEARANCE.colors];
   return out;
 }
 
 function saveAppearance() {
-  try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(state.appearance)); } catch { /* 忽略 */ }
+  try {
+    localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ ...state.appearance, v: APPEARANCE_VERSION }));
+  } catch { /* 忽略 */ }
 }
 
 /** 把 state.appearance 应用到渲染器与控件上 */
@@ -569,7 +577,8 @@ function applyAppearance() {
   const point = hexToRgb(ap.pointColor);
   state.renderer.options.pointColor = [point[0], point[1], point[2], 0.85];
   state.renderer.options.pointSize = ap.pointSize / 10;
-  state.renderer.options.pointAlpha = ap.pointAlpha / 100;
+  // 滑块是「透明度」：拉满 = 全透明，所以渲染用的 alpha 取反
+  state.renderer.options.pointAlpha = 1 - ap.pointAlpha / 100;
   state.renderer.options.showPoints = ap.showPoints;
   if (state.model && state.renderer && !regionHighlightCodes_cached.size) refreshRegionHighlight();
   const diff = hexToRgb(ap.diffColor);
