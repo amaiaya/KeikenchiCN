@@ -81,19 +81,31 @@ export async function loadGeometry(url) {
 
   const lon = new Float32Array(nPoints);
   const lat = new Float32Array(nPoints);
+  const ringBBoxes = new Float32Array(nRings * 4);
   for (let r = 0; r < nRings; r++) {
     const s = ringPointStart[r];
     const e = ringPointStart[r + 1];
     let x = 0;
     let y = 0;
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
     for (let i = s; i < e; i++) {
       x += dlon[i];
       y += dlat[i];
-      lon[i] = x / SCALE;
-      lat[i] = y / SCALE;
+      const lx = x / SCALE;
+      const ly = y / SCALE;
+      lon[i] = lx;
+      lat[i] = ly;
+      if (lx < minx) minx = lx;
+      if (lx > maxx) maxx = lx;
+      if (ly < miny) miny = ly;
+      if (ly > maxy) maxy = ly;
     }
+    ringBBoxes[r * 4] = minx;
+    ringBBoxes[r * 4 + 1] = miny;
+    ringBBoxes[r * 4 + 2] = maxx;
+    ringBBoxes[r * 4 + 3] = maxy;
   }
-  return { version, nRegions, nRings, nPoints, regionRingStart, ringPointStart, ringParent, lon, lat };
+  return { version, nRegions, nRings, nPoints, regionRingStart, ringPointStart, ringParent, lon, lat, ringBBoxes };
 }
 
 /**

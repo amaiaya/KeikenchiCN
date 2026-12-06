@@ -6,7 +6,7 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.07';
+import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.08';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
@@ -425,9 +425,13 @@ export class Model {
   }
 
   contains(entry, idx, lon, lat) {
-    const { regionRingStart, ringPointStart, lon: LON, lat: LAT } = entry.geo;
+    const { regionRingStart, ringPointStart, lon: LON, lat: LAT, ringBBoxes } = entry.geo;
     let inside = false;
     for (let r = regionRingStart[idx]; r < regionRingStart[idx + 1]; r++) {
+      if (ringBBoxes) {
+        const b = r * 4;
+        if (lon < ringBBoxes[b] || lon > ringBBoxes[b + 2] || lat < ringBBoxes[b + 1] || lat > ringBBoxes[b + 3]) continue;
+      }
       for (let i = ringPointStart[r], j = ringPointStart[r + 1] - 1; i < ringPointStart[r + 1]; j = i++) {
         const xi = LON[i], yi = LAT[i], xj = LON[j], yj = LAT[j];
         if (((yi > lat) !== (yj > lat)) && (lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi)) {

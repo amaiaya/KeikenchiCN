@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.07';
-import { View, LabelLayer } from './view.js?v=1.07';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.07';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.07';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.07';
+import { MapRenderer } from './renderer.js?v=1.08';
+import { View, LabelLayer } from './view.js?v=1.08';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.08';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.08';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.08';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -25,7 +25,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.07';
+const APP_VERSION = '1.08';
 
 const state = {
   manifest: null,

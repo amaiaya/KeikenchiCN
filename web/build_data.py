@@ -30,6 +30,7 @@ import sys
 import time
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
+from shapely.prepared import prep
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -157,7 +158,28 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> tuple[list[list[tuple
     if not polys:
         return rings, [-1] * len(rings)
     try:
-        merged = unary_union(polys)
+        polys.sort(key=lambda p: p.area, reverse=True)
+        # 找出面积较大的主多边形（>= 1e-4 deg^2 ≈ 1 km^2），用 prepared geometry 快速判断小环是否落在大环内部
+        big_preps = [(p, prep(p)) for p in polys if p.area >= 1e-4]
+        outers_poly = []
+        holes_poly = []
+        for p in polys:
+            pt = p.representative_point()
+            inside_big = False
+            for bp, bprep in big_preps:
+                if bp is not p and bp.area > p.area and bprep.contains(pt):
+                    inside_big = True
+                    break
+            if inside_big:
+                # 落在大面内部的环：只有面积 >= 5e-5 deg^2 (≈ 0.5 km^2) 才是真正的飞地洞（如嘉义市、台北市、加格达奇等），
+                # 小于该阈值的全是相邻乡镇边界微米级拓扑缝隙未完全抵消产生的幽灵环，直接丢弃。
+                if p.area >= 5e-5:
+                    holes_poly.append(p)
+            else:
+                outers_poly.append(p)
+        merged = unary_union(outers_poly) if outers_poly else unary_union(polys)
+        if holes_poly:
+            merged = merged.difference(unary_union(holes_poly))
     except Exception:
         return rings, [-1] * len(rings)
 
@@ -166,7 +188,8 @@ def normalize_rings(rings: list[list[tuple[int, int]]]) -> tuple[list[list[tuple
     while stack:
         geom = stack.pop()
         if geom.geom_type == "Polygon":
-            parts.append(geom)
+            valid_holes = [h for h in geom.interiors if Polygon(h).area >= 5e-5]
+            parts.append(Polygon(geom.exterior, valid_holes))
         elif hasattr(geom, "geoms"):
             stack.extend(geom.geoms)
     if not parts:

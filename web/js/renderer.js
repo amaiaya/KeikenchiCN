@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.07';
-import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.07';
+import earcut from './vendor/earcut.js?v=1.08';
+import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.08';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -552,12 +552,18 @@ export class MapRenderer {
     return [view.center[0] - halfW, view.center[1] - halfH, view.center[0] + halfW, view.center[1] + halfH];
   }
 
+  tolBucket(tol) {
+    return tol > 1e-6 ? Math.round(Math.log2(Math.max(tol, 1e-9)) * 2) : 999;
+  }
+
   shouldRebuild(view) {
+    const tol = pixelDegrees(view) * 0.6;
+    const bucket = this.tolBucket(tol);
     if (view.proj === 'globe') {
-      return this.builtKey !== `globe|${Math.round(Math.log2(view.scale) * 4)}`;
+      return this.builtKey !== `globe|${bucket}`;
     }
     const rect = this.viewRect(view);
-    const key = `${view.proj}|${Math.round(Math.log2(view.scale) * 4)}`;
+    const key = `${view.proj}|${bucket}`;
     if (key !== this.builtKey) return true;
     if (!this.builtRect) return true;
     const b = this.builtRect;
@@ -572,6 +578,7 @@ export class MapRenderer {
   rebuild(view) {
     const gl = this.gl;
     const tol = pixelDegrees(view) * 0.6;
+    const bucket = this.tolBucket(tol);
     const rect = this.viewRect(view);
     let buildRect = null;
     if (rect) {
@@ -598,24 +605,98 @@ export class MapRenderer {
         if (mesh) { gl.deleteBuffer(mesh.vertexBuffer); gl.deleteBuffer(mesh.lineBuffer); this.meshes.delete(ds.id); }
         continue;
       }
-      this.buildMesh(ds, mesh, tol, buildRect, display);
+      this.buildMesh(ds, mesh, tol, buildRect, display, bucket);
     }
     this.builtKey = view.proj === 'globe'
-      ? `globe|${Math.round(Math.log2(view.scale) * 4)}`
-      : `${view.proj}|${Math.round(Math.log2(view.scale) * 4)}`;
+      ? `globe|${bucket}`
+      : `${view.proj}|${bucket}`;
     this.builtRect = rect;
   }
 
-  buildMesh(ds, existing, tol, buildRect, display) {
+  /** 计算或从缓存获取单个区域在当前 bucket 下的三角化顶点与边界线段 */
+  regionMesh(ds, display, ri, tol, bucket) {
+    if (!display.regionMeshCache) display.regionMeshCache = new Map();
+    const cache = display.regionMeshCache;
+    const key = ri * 2048 + (bucket + 64);
+    let cached = cache.get(key);
+    if (cached) return cached;
+
+    const { regionRingStart, ringParent } = display.geo;
+    const rs = regionRingStart[ri];
+    const re = regionRingStart[ri + 1];
+    const gid = ds.idOffset + ri;
+    const rings = [];
+    const ringIdx = [];
+    for (let r = rs; r < re; r++) {
+      const pts = this.ringPoints(display, r, tol);
+      if (pts && pts.length >= 6) { rings.push(pts); ringIdx.push(r); }
+    }
+    if (!rings.length) {
+      cached = { verts: new Float32Array(0), segs: new Float32Array(0) };
+      cache.set(key, cached);
+      return cached;
+    }
+
+    // 外环 + 洞：从属关系在构建时就算好了（-1 = 外环）
+    const groups = [];
+    const groupOf = new Map();
+    for (let i = 0; i < rings.length; i++) {
+      const parent = ringParent ? ringParent[ringIdx[i]] : -1;
+      if (parent >= 0) continue;
+      const group = { outer: rings[i], holes: [] };
+      groupOf.set(ringIdx[i], group);
+      groups.push(group);
+    }
+    for (let i = 0; i < rings.length; i++) {
+      const parent = ringParent ? ringParent[ringIdx[i]] : -1;
+      if (parent < 0) continue;
+      const group = groupOf.get(parent);
+      if (group) group.holes.push(rings[i]);
+      else groups.push({ outer: rings[i], holes: [] });   // 外环被抽样丢掉时退化成独立区域
+    }
+
+    const vArr = [];
+    for (const group of groups) {
+      const data = group.outer.slice();
+      const holeIndices = [];
+      for (const hole of group.holes) {
+        holeIndices.push(data.length / 2);
+        for (let i = 0; i < hole.length; i++) data.push(hole[i]);
+      }
+      const tri = earcut(data, holeIndices.length ? holeIndices : undefined, 2);
+      for (let t = 0; t < tri.length; t++) {
+        const pi = tri[t] * 2;
+        vArr.push(data[pi], data[pi + 1], gid);
+      }
+    }
+
+    let totalSegFloats = 0;
+    for (const pts of rings) totalSegFloats += (pts.length / 2) * 4;
+    const segs = new Float32Array(totalSegFloats);
+    let sp = 0;
+    for (const pts of rings) {
+      const n = pts.length / 2;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        segs[sp++] = pts[i * 2];
+        segs[sp++] = pts[i * 2 + 1];
+        segs[sp++] = pts[j * 2];
+        segs[sp++] = pts[j * 2 + 1];
+      }
+    }
+
+    cached = { verts: new Float32Array(vArr), segs };
+    if (cache.size > 15000) cache.clear();
+    cache.set(key, cached);
+    return cached;
+  }
+
+  buildMesh(ds, existing, tol, buildRect, display, bucket = this.tolBucket(tol)) {
     const gl = this.gl;
-    const { regionRingStart, ringPointStart, lon, lat, nRegions } = display.geo;
+    const { lon, nRegions } = display.geo;
     const bboxes = display.bboxes;
     if (!ds.ringCache) ds.ringCache = new Map();
 
-    const ringParent = display.geo.ringParent;
-    const verts = [];
-    const segs = [];
-    const regionSegs = new Map();   // 区域全局下标 -> [起始线段, 线段数]
     const idxs = [];
     if (buildRect && lon.length) {
       const [x0, y0, x1, y1] = buildRect;
@@ -628,61 +709,39 @@ export class MapRenderer {
       for (let i = 0; i < nRegions; i++) idxs.push(i);
     }
 
-    for (const ri of idxs) {
-      const rs = regionRingStart[ri];
-      const re = regionRingStart[ri + 1];
-      const gid = ds.idOffset + ri;
-      const rings = [];
-      const ringIdx = [];
-      for (let r = rs; r < re; r++) {
-        const pts = this.ringPoints(display, r, tol);
-        if (pts && pts.length >= 6) { rings.push(pts); ringIdx.push(r); }
-      }
-      if (!rings.length) continue;
+    // 如果当前数据集入选的区域列表、显示层级与抽样档位和已构建的完全一致，直接复用现有 VBO
+    const meshKey = `${display.index}|${bucket}|${idxs.join(',')}`;
+    if (existing && existing.meshKey === meshKey && existing.vertexBuffer) {
+      return;
+    }
 
-      // 外环 + 洞：从属关系在构建时就算好了（-1 = 外环）
-      const groups = [];
-      const groupOf = new Map();
-      for (let i = 0; i < rings.length; i++) {
-        const parent = ringParent ? ringParent[ringIdx[i]] : -1;
-        if (parent >= 0) continue;
-        const group = { outer: rings[i], holes: [] };
-        groupOf.set(ringIdx[i], group);
-        groups.push(group);
-      }
-      for (let i = 0; i < rings.length; i++) {
-        const parent = ringParent ? ringParent[ringIdx[i]] : -1;
-        if (parent < 0) continue;
-        const group = groupOf.get(parent);
-        if (group) group.holes.push(rings[i]);
-        else groups.push({ outer: rings[i], holes: [] });   // 外环被抽样丢掉时退化成独立区域
-      }
+    const parts = new Array(idxs.length);
+    let totalVertFloats = 0;
+    let totalSegFloats = 0;
+    for (let k = 0; k < idxs.length; k++) {
+      const rm = this.regionMesh(ds, display, idxs[k], tol, bucket);
+      parts[k] = rm;
+      totalVertFloats += rm.verts.length;
+      totalSegFloats += rm.segs.length;
+    }
 
-      // 外环 + 洞：earcut 需要把洞的起点下标单独传给 holeIndices
-      for (const group of groups) {
-        const data = group.outer.slice();
-        const holeIndices = [];
-        for (const hole of group.holes) {
-          holeIndices.push(data.length / 2);
-          for (let i = 0; i < hole.length; i++) data.push(hole[i]);
-        }
-        const tri = earcut(data, holeIndices.length ? holeIndices : undefined, 2);
-        for (let t = 0; t < tri.length; t++) {
-          const pi = tri[t] * 2;
-          verts.push(data[pi], data[pi + 1], gid);
-        }
+    const fillData = new Float32Array(totalVertFloats);
+    const segData = new Float32Array(totalSegFloats);
+    const regionSegs = new Map();   // 区域全局下标 -> [起始线段, 线段数]
+    let vp = 0;
+    let sp = 0;
+    for (let k = 0; k < idxs.length; k++) {
+      const rm = parts[k];
+      if (rm.verts.length) {
+        fillData.set(rm.verts, vp);
+        vp += rm.verts.length;
       }
-
-      // 边界线段：外环和洞都要画；记住这个区域占用的线段区间，高亮时按区间重画
-      const segStart = segs.length / 4;
-      for (const pts of rings) {
-        const n = pts.length / 2;
-        for (let i = 0; i < n; i++) {
-          const j = (i + 1) % n;
-          segs.push(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1]);
-        }
+      if (rm.segs.length) {
+        const segStart = sp / 4;
+        segData.set(rm.segs, sp);
+        sp += rm.segs.length;
+        regionSegs.set(ds.idOffset + idxs[k], [segStart, rm.segs.length / 4]);
       }
-      if (segs.length / 4 > segStart) regionSegs.set(gid, [segStart, segs.length / 4 - segStart]);
     }
 
     let mesh = existing;
@@ -694,16 +753,15 @@ export class MapRenderer {
       mesh.vertexBuffer = gl.createBuffer();
       mesh.lineBuffer = gl.createBuffer();
     }
-    const fillData = new Float32Array(verts);
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertexBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, fillData, gl.DYNAMIC_DRAW);
     mesh.vertexCount = fillData.length / 3;
 
     mesh.regionSegs = regionSegs;
-    const segData = new Float32Array(segs);
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, segData, gl.DYNAMIC_DRAW);
     mesh.segmentCount = segData.length / 4;
+    mesh.meshKey = meshKey;
 
     if (!mesh.fillVao) {
       mesh.fillVao = gl.createVertexArray();
