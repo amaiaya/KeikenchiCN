@@ -26,11 +26,11 @@ const BASEMAPS = {
   // 只适合看街道走向，不要拿它核对边界位置。
   amap: {
     url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-    attrib: '地图数据 © 高德地图（GCJ-02 坐标，与 WGS84 边界存在偏移）',
+    attrib: '地图数据 © 高德地图（GCJ-02）',
   },
   'amap-sat': {
     url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-    attrib: '影像 © 高德地图（GCJ-02 坐标，与 WGS84 边界存在偏移）',
+    attrib: '影像 © 高德地图（GCJ-02）',
   },
   // 谷歌：国际站瓦片是 WGS84，与边界对齐；需要网络能连上 Google。
   google: {
