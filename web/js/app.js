@@ -4,7 +4,7 @@
 import { MapRenderer } from './renderer.js?v=1.10';
 import { View, LabelLayer } from './view.js?v=1.10';
 import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.10';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.10';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs } from './projections.js?v=1.10';
 import { loadPoints, loadPointFirst } from './geo.js?v=1.10';
 
 const BASEMAPS = {
@@ -294,6 +294,7 @@ function loop() {
 let lastViewInfo = '';
 function updateViewInfo() {
   const v = state.view;
+  if (!v || !state.renderer) return;
   const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
   // 帧计数和错误提示每帧都刷新，方便判断主循环是否还在跑
   set('vinfo-frames', String(state.frameCount || 0));
@@ -307,13 +308,29 @@ function updateViewInfo() {
   for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
   const lon = v.centerLon;
   const lat = v.centerLat;
-  const key = `${v.zoom.toFixed(2)}|${Math.round(tris)}|${lon.toFixed(3)}|${lat.toFixed(3)}`;
+
+  // 光标处的经纬度：高德底图下画面是 GCJ-02，反算回 WGS84 才和边界/轨迹点一致
+  let curLon = null;
+  let curLat = null;
+  if (state.cursor && v) {
+    const hit = screenToLonLat(state.view.view, state.cursor.x, state.cursor.y);
+    if (hit) {
+      const gcj = !!(state.renderer && state.renderer.useGcj);
+      [curLon, curLat] = gcj ? gcj2wgs(hit[0], hit[1]) : hit;
+    }
+  }
+  const fmt = (deg, pos, neg) => (deg === null ? '–' : `${deg >= 0 ? pos : neg} ${Math.abs(deg).toFixed(5)}°`);
+
+  const key = `${v.zoom.toFixed(2)}|${Math.round(tris)}|${lon.toFixed(3)}|${lat.toFixed(3)}`
+    + `|${curLon === null ? '-' : curLon.toFixed(5)}|${curLat === null ? '-' : curLat.toFixed(5)}`;
   if (key === lastViewInfo) return;
   lastViewInfo = key;
   set('vinfo-z', v.zoom.toFixed(2));
   set('vinfo-tris', Math.round(tris).toLocaleString());
-  set('vinfo-lon', `${lon >= 0 ? 'E' : 'W'} ${Math.abs(lon).toFixed(3)}°`);
-  set('vinfo-lat', `${lat >= 0 ? 'N' : 'S'} ${Math.abs(lat).toFixed(3)}°`);
+  set('vinfo-lon', fmt(lon, 'E', 'W'));
+  set('vinfo-lat', fmt(lat, 'N', 'S'));
+  set('vinfo-cur-lon', fmt(curLon, 'E', 'W'));
+  set('vinfo-cur-lat', fmt(curLat, 'N', 'S'));
 }
 
 function refreshDisplayLabels() {
@@ -333,6 +350,9 @@ function refreshLabels() {
 // ---------------------------------------------------------------------------
 let hoverRaf = 0;
 function handleHover(px, py) {
+  // 视图信息里的「光标经纬度」：鼠标/手指只要在画布上就跟着走，不触发整屏重绘
+  state.cursor = px < 0 ? null : { x: px, y: py };
+  if (state.view && state.renderer) updateViewInfo();
   if (hoverRaf) return;
   hoverRaf = requestAnimationFrame(() => {
     hoverRaf = 0;

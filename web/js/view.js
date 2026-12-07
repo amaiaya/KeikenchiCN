@@ -238,6 +238,11 @@ export class View {
       }
     });
 
+    // 指针离开画布：清掉悬停卡片和「光标经纬度」
+    canvas.addEventListener('pointerleave', () => {
+      this.onHover?.(-1, -1);
+    });
+
     canvas.addEventListener('pointermove', (e) => {
       if (!pointers.has(e.pointerId)) {
         this.onHover?.(e.offsetX, e.offsetY);
