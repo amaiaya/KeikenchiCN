@@ -22,15 +22,14 @@ const BASEMAPS = {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attrib: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
   },
-  // 高德：瓦片是 GCJ-02（火星坐标），和本页的 WGS84 边界在大陆有几百米偏移，
-  // 只适合看街道走向，不要拿它核对边界位置。
+  // 高德：瓦片是 GCJ-02（火星坐标），本页边界是 WGS84。
   amap: {
     url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-    attrib: '地图数据 © 高德地图（GCJ-02）',
+    attrib: '地图数据 © 高德地图',
   },
   'amap-sat': {
     url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-    attrib: '影像 © 高德地图（GCJ-02）',
+    attrib: '影像 © 高德地图',
   },
   // 谷歌：国际站瓦片是 WGS84，与边界对齐；需要网络能连上 Google。
   google: {
