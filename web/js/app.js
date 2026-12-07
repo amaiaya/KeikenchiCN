@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.09';
-import { View, LabelLayer } from './view.js?v=1.09';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.09';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.09';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.09';
+import { MapRenderer } from './renderer.js?v=1.10';
+import { View, LabelLayer } from './view.js?v=1.10';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.10';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.10';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.10';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -26,10 +26,12 @@ const BASEMAPS = {
   amap: {
     url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
     attrib: '地图数据 © 高德地图',
+    gcj: true,
   },
   'amap-sat': {
     url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
     attrib: '影像 © 高德地图',
+    gcj: true,
   },
   // 谷歌：国际站瓦片是 WGS84，与边界对齐；需要网络能连上 Google。
   google: {
@@ -47,7 +49,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.09';
+const APP_VERSION = '1.10';
 
 const state = {
   manifest: null,
@@ -272,7 +274,7 @@ function loop() {
       state.frameCount = (state.frameCount || 0) + 1;
       try {
         state.renderer.draw(view);
-        state.labels.render(state.view, state.model);
+        state.labels.render(state.view, state.model, 120, !!state.renderer.useGcj);
         updateViewInfo();
       } catch (err) {
         console.error(err);
@@ -340,7 +342,7 @@ function handleHover(px, py) {
       state.hovered = null;
       return;
     }
-    const hit = state.model.pick(state.view.view, px, py, screenToLonLat);
+    const hit = state.model.pick(state.view.view, px, py, screenToLonLat, !!state.renderer.useGcj);
     if (!hit) {
       card.classList.remove('show');
       state.hovered = null;
@@ -380,7 +382,7 @@ function isLeafLevel(ds) {
 }
 
 function handleSelect(px, py) {
-  const hit = state.model.pick(state.view.view, px, py, screenToLonLat);
+  const hit = state.model.pick(state.view.view, px, py, screenToLonLat, !!state.renderer.useGcj);
   if (!hit) {
     closeEditor();
     return;
@@ -800,7 +802,7 @@ function setBasemap(key, remember = true) {
   if (remember) {
     try { localStorage.setItem(BASEMAP_KEY, realKey); } catch { /* 忽略 */ }
   }
-  state.renderer.setTileSource(cfg.url);
+  state.renderer.setTileSource(cfg.url, !!cfg.gcj);
   for (const id of ['sel-basemap']) {
     const node = el(id);
     if (node) node.value = realKey;

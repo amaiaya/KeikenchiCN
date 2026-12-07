@@ -3,8 +3,8 @@
  */
 import {
   PROJECTIONS, toWorld, fromWorld, mercY, mercYInv, MAX_MERC_LAT,
-  screenToLonLat, lonLatToScreen, globeMatrix,
-} from './projections.js';
+  screenToLonLat, lonLatToScreen, globeMatrix, GCJ_DATASETS, wgs2gcj,
+} from './projections.js?v=1.10';
 
 export class View {
   constructor(canvas, model) {
@@ -328,7 +328,7 @@ export class LabelLayer {
     this.enabled = true;
   }
 
-  render(view, model, maxLabels = 120) {
+  render(view, model, maxLabels = 120, useGcj = false) {
     const container = this.container;
     if (!this.enabled) {
       container.textContent = '';
@@ -337,18 +337,28 @@ export class LabelLayer {
     const items = [];
     for (const ds of model.datasets) {
       if (!ds.visible || !ds.display) continue;
+      const shiftGcj = useGcj && GCJ_DATASETS.has(ds.id);
       const nodes = model.nodesAtDepth(ds, ds.level);
       for (const node of nodes.values()) {
         if (node.label === 5) continue;
         const b = node.labelBox || node.bbox;
         if (!(b[2] > b[0]) || !(b[3] > b[1])) continue;
-        const cx = node.anchor ? node.anchor[0] : (b[0] + b[2]) / 2;
-        const cy = node.anchor ? node.anchor[1] : (b[1] + b[3]) / 2;
+        let cx = node.anchor ? node.anchor[0] : (b[0] + b[2]) / 2;
+        let cy = node.anchor ? node.anchor[1] : (b[1] + b[3]) / 2;
+        let bx0 = b[0];
+        let bx1 = b[2];
+        if (shiftGcj) {
+          const [gx, gy] = wgs2gcj(cx, cy);
+          bx0 += gx - cx;
+          bx1 += gx - cx;
+          cx = gx;
+          cy = gy;
+        }
         const p = lonLatToScreen(view, cx, cy);
         if (!p) continue;
         if (p[0] < 0 || p[0] > view.width || p[1] < 0 || p[1] > view.height) continue;
-        const left = lonLatToScreen(view, b[0], cy);
-        const right = lonLatToScreen(view, b[2], cy);
+        const left = lonLatToScreen(view, bx0, cy);
+        const right = lonLatToScreen(view, bx1, cy);
         if (!left || !right) continue;
         const w = Math.abs(right[0] - left[0]);
         if (w < 46) continue;  // 屏幕上太窄就不挤名字了

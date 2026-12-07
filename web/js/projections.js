@@ -145,6 +145,47 @@ export function applyMat3(m, v) {
 }
 
 // ---------------------------------------------------------------------------
+// WGS-84 <-> GCJ-02 坐标转换（与 xyconvert 公式一致）
+// ---------------------------------------------------------------------------
+const GCJ_A = 6378245.0;
+const GCJ_EE = 0.006693421883570923;
+
+function gcjTransformLat(x, y) {
+  let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+  ret += ((20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin((y / 3.0) * Math.PI)) * 2.0) / 3.0;
+  ret += ((160.0 * Math.sin((y / 12.0) * Math.PI) + 320.0 * Math.sin((y * Math.PI) / 30.0)) * 2.0) / 3.0;
+  return ret;
+}
+
+function gcjTransformLon(x, y) {
+  let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+  ret += ((20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin((x / 3.0) * Math.PI)) * 2.0) / 3.0;
+  ret += ((150.0 * Math.sin((x / 12.0) * Math.PI) + 300.0 * Math.sin((x * Math.PI) / 30.0)) * 2.0) / 3.0;
+  return ret;
+}
+
+export function wgs2gcj(lon, lat) {
+  let dlat = gcjTransformLat(lon - 105.0, lat - 35.0);
+  let dlon = gcjTransformLon(lon - 105.0, lat - 35.0);
+  const radlat = (lat / 180.0) * Math.PI;
+  let magic = Math.sin(radlat);
+  magic = 1 - GCJ_EE * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  dlat = (dlat * 180.0) / (((GCJ_A * (1 - GCJ_EE)) / (magic * sqrtMagic)) * Math.PI);
+  dlon = (dlon * 180.0) / ((GCJ_A / sqrtMagic) * Math.cos(radlat) * Math.PI);
+  return [lon + dlon, lat + dlat];
+}
+
+export function gcj2wgs(lon, lat) {
+  const [glon, glat] = wgs2gcj(lon, lat);
+  return [lon * 2 - glon, lat * 2 - glat];
+}
+
+export const GCJ_DATASETS = new Set(['mainland', 'hongkong', 'macau']);
+
+// ---------------------------------------------------------------------------
 // GLSL：与上面完全一致的投影实现
 // ---------------------------------------------------------------------------
 export const GLSL_PROJECT = /* glsl */ `
@@ -154,16 +195,61 @@ uniform float uScale;       // 每「world 度」的像素数
 uniform vec2 uViewport;     // 画布像素尺寸
 uniform mat3 uRot;          // globe 旋转
 uniform float uRadius;      // globe 球半径（像素）
+uniform int uGcjMode;       // 0=不转换 1=全部转为GCJ-02 2=仅中国大陆与港澳区域转为GCJ-02
 
+const float PI = 3.141592653589793;
+const float GCJ_A = 6378245.0;
+const float GCJ_EE = 0.006693421883570923;
 const float MAXMERC = 85.05112878;
 const float ROB_X[19] = float[19](1.0,0.9986,0.9954,0.99,0.9822,0.973,0.96,0.9427,0.9216,0.8962,
                                   0.8679,0.835,0.7986,0.7597,0.7186,0.6732,0.6213,0.5722,0.5322);
 const float ROB_Y[19] = float[19](0.0,0.062,0.124,0.186,0.248,0.31,0.372,0.434,0.4958,0.5571,
                                   0.6176,0.6769,0.7346,0.7903,0.8435,0.8936,0.9394,0.9761,1.0);
 
+bool isInChinaMainlandOrHKMO(vec2 p) {
+  float lon = p.x;
+  float lat = p.y;
+  if (lon < 73.3 || lon > 135.2 || lat < 3.5 || lat > 53.7) return false;
+  // 排除台湾及东北离岛（保留福建沿海）
+  if (lon > 119.3 && lon < 122.4 && lat > 21.7 && lat < 26.6 && (lon > 119.8 || lat < 24.4)) return false;
+  // 排除朝鲜半岛及日本
+  if (lon > 124.2 && lat < 38.7) return false;
+  if (lon > 124.5 && lat < 40.5 && (lon - 124.5) > (lat - 39.8) * 1.6) return false;
+  if (lon > 130.7 && lat < 42.6) return false;
+  return true;
+}
+
+vec2 wgs2gcjPoint(vec2 p) {
+  float x = p.x - 105.0;
+  float y = p.y - 35.0;
+  float dlat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x));
+  dlat += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * (2.0 / 3.0);
+  dlat += (20.0 * sin(y * PI) + 40.0 * sin((y / 3.0) * PI)) * (2.0 / 3.0);
+  dlat += (160.0 * sin((y / 12.0) * PI) + 320.0 * sin((y * PI) / 30.0)) * (2.0 / 3.0);
+
+  float dlon = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x));
+  dlon += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * (2.0 / 3.0);
+  dlon += (20.0 * sin(x * PI) + 40.0 * sin((x / 3.0) * PI)) * (2.0 / 3.0);
+  dlon += (150.0 * sin((x / 12.0) * PI) + 300.0 * sin((x * PI) / 30.0)) * (2.0 / 3.0);
+
+  float radlat = (p.y / 180.0) * PI;
+  float magic = sin(radlat);
+  magic = 1.0 - GCJ_EE * magic * magic;
+  float sqrtMagic = sqrt(magic);
+  dlat = (dlat * 180.0) / (((GCJ_A * (1.0 - GCJ_EE)) / (magic * sqrtMagic)) * PI);
+  dlon = (dlon * 180.0) / ((GCJ_A / sqrtMagic) * cos(radlat) * PI);
+  return vec2(p.x + dlon, p.y + dlat);
+}
+
+vec2 applyGcj(vec2 lonlat) {
+  if (uGcjMode == 1) return wgs2gcjPoint(lonlat);
+  if (uGcjMode == 2 && isInChinaMainlandOrHKMO(lonlat)) return wgs2gcjPoint(lonlat);
+  return lonlat;
+}
+
 float mercY(float lat) {
   float p = radians(clamp(lat, -MAXMERC, MAXMERC));
-  return degrees(log(tan(3.141592653589793 * 0.25 + p * 0.5)));
+  return degrees(log(tan(PI * 0.25 + p * 0.5)));
 }
 
 vec2 robinson(float lon, float lat) {
@@ -192,6 +278,7 @@ vec4 pixelToClip(vec2 px) {
 }
 
 vec4 projectPoint(vec2 lonlat, out float facing) {
+  lonlat = applyGcj(lonlat);
   if (uProj == 3) {
     float l = radians(lonlat.x);
     float p = radians(clamp(lonlat.y, -89.999, 89.999));

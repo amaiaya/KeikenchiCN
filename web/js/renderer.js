@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.09';
-import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.09';
+import earcut from './vendor/earcut.js?v=1.10';
+import { GLSL_PROJECT, GCJ_DATASETS, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.10';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -333,6 +333,7 @@ export class MapRenderer {
     this.tiles = new Map();
     this.tileMeshCache = new Map();
     this.tileSource = null;
+    this.useGcj = false;        // 是否把中国大陆、香港、澳门的边界和轨迹点实时转为 GCJ-02（高德底图时开启）
     this.tileQueue = 0;
     this.tileAttribs = new Map();
 
@@ -540,6 +541,7 @@ export class MapRenderer {
       ]);
     }
     if (prog.uniforms.uRadius) gl.uniform1f(prog.uniforms.uRadius, ctx.uRadius * this.dpr);
+    if (prog.uniforms.uGcjMode) gl.uniform1i(prog.uniforms.uGcjMode, 0);
   }
 
   // ------------------------------------------------------------------
@@ -825,7 +827,8 @@ export class MapRenderer {
   // ------------------------------------------------------------------
   // 栅格底图
   // ------------------------------------------------------------------
-  setTileSource(template) {
+  setTileSource(template, useGcj = false) {
+    this.useGcj = !!useGcj;
     if (this.tileSource === template) return;
     this.tileSource = template;
     this.tileMeshCache.clear();
@@ -1027,6 +1030,7 @@ export class MapRenderer {
     for (const ds of this.datasets) {
       const mesh = this.meshes.get(ds.id);
       if (!ds.visible || !mesh || !mesh.vertexCount) continue;
+      if (fp.uniforms.uGcjMode) gl.uniform1i(fp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
       gl.bindVertexArray(mesh.fillVao);
       gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
     }
@@ -1061,6 +1065,7 @@ export class MapRenderer {
       for (const ds of this.datasets) {
         const mesh = this.meshes.get(ds.id);
         if (!ds.visible || !mesh || !mesh.segmentCount) continue;
+        if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
         gl.bindVertexArray(mesh.lineVao);
         bindRange(mesh, 0);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
@@ -1075,6 +1080,7 @@ export class MapRenderer {
         for (const ds of this.datasets) {
           const mesh = this.meshes.get(ds.id);
           if (!ds.visible || !mesh || !mesh.regionSegs) continue;
+          if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
           let bound = false;
           for (const [gid, code] of this.highlightCodes) {
             const range = mesh.regionSegs.get(gid);
@@ -1097,6 +1103,7 @@ export class MapRenderer {
       const pp = this.pointProg;
       gl.useProgram(pp.program);
       this.applyCommonUniforms(pp, view);
+      if (pp.uniforms.uGcjMode) gl.uniform1i(pp.uniforms.uGcjMode, this.useGcj ? 2 : 0);
       const zoomLevel = Math.log2(Math.max(view.scale, 1e-6));
       const grow = Math.min(3, 1 + Math.max(0, zoomLevel - 3) * 0.17);
       const alpha = this.options.pointAlpha ?? 1;

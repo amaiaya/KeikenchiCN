@@ -6,7 +6,8 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.09';
+import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.10';
+import { GCJ_DATASETS, gcj2wgs } from './projections.js?v=1.10';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
@@ -408,13 +409,15 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
-  pick(view, px, py, screenToLonLat) {
+  pick(view, px, py, screenToLonLat, useGcj = false) {
     const hit = screenToLonLat(view, px, py);
     if (!hit) return null;
-    const [lon, lat] = hit;
+    const [rawLon, rawLat] = hit;
+    const wgsHit = useGcj ? gcj2wgs(rawLon, rawLat) : null;
     for (const ds of this.datasets) {
       const entry = ds.levelCache.get(ds.level);
       if (!ds.visible || !entry) continue;
+      const [lon, lat] = (useGcj && GCJ_DATASETS.has(ds.id)) ? wgsHit : [rawLon, rawLat];
       const b = entry.bboxes;
       for (let i = 0; i < entry.regions; i++) {
         if (lon < b[i * 4] || lon > b[i * 4 + 2] || lat < b[i * 4 + 1] || lat > b[i * 4 + 3]) continue;
