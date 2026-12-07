@@ -49,6 +49,11 @@
             <option value="osm">OpenStreetMap</option>
             <option value="osm-humanitarian">OpenStreetMap 人道主义</option>
         <option value="arcgis-sat">ArcGIS 卫星</option>
+            <option value="amap">高德地图（GCJ-02，与边界有偏移）</option>
+            <option value="amap-sat">高德卫星（GCJ-02，与边界有偏移）</option>
+            <option value="google">谷歌地图（需能连 Google）</option>
+            <option value="google-sat">谷歌卫星（需能连 Google）</option>
+            <option value="google-hybrid">谷歌混合（需能连 Google）</option>
           </select></div>
           <div class="row"><button class="btn" id="btn-snapshot" title="把当前画面导出为 PNG" style="width:100%">导出图片</button></div>
           <div class="row"><label><input type="checkbox" id="chk-labels" checked> 显示名称</label></div>
@@ -142,7 +147,7 @@
       <canvas id="map"></canvas>
       <div id="labels"></div>
       <div id="hovercard"></div>
-      <div id="hud" class="hud">v1.08 · @AmaiAya</div>
+      <div id="hud" class="hud">v1.09 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -214,6 +219,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js?v=1.08"></script>
+<script type="module" src="js/app.js?v=1.09"></script>
 </body>
 </html>

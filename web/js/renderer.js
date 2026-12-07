@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.08';
-import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.08';
+import earcut from './vendor/earcut.js?v=1.09';
+import { GLSL_PROJECT, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.09';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -847,7 +847,12 @@ export class MapRenderer {
     tile = { tex: null, ready: false, failed: false };
     this.tiles.set(key, tile);
     const gl = this.gl;
-    const url = this.tileSource.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+    const url = this.tileSource
+      .replace('{z}', z)
+      .replace('{x}', x)
+      .replace('{y}', y)
+      .replace('{s}', String((x + y) % 4 + 1))   // 多子域分流：webrd01 / mt0 …
+      .replace('{s0}', String((x + y) % 4));      // 有些服务从 0 开始编号
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {

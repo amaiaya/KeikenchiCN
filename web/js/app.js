@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.08';
-import { View, LabelLayer } from './view.js?v=1.08';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.08';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.08';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.08';
+import { MapRenderer } from './renderer.js?v=1.09';
+import { View, LabelLayer } from './view.js?v=1.09';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.09';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen } from './projections.js?v=1.09';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.09';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -22,10 +22,33 @@ const BASEMAPS = {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attrib: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
   },
+  // 高德：瓦片是 GCJ-02（火星坐标），和本页的 WGS84 边界在大陆有几百米偏移，
+  // 只适合看街道走向，不要拿它核对边界位置。
+  amap: {
+    url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+    attrib: '地图数据 © 高德地图（GCJ-02 坐标，与 WGS84 边界存在偏移）',
+  },
+  'amap-sat': {
+    url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
+    attrib: '影像 © 高德地图（GCJ-02 坐标，与 WGS84 边界存在偏移）',
+  },
+  // 谷歌：国际站瓦片是 WGS84，与边界对齐；需要网络能连上 Google。
+  google: {
+    url: 'https://mt{s0}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=zh-CN',
+    attrib: 'Map data © Google',
+  },
+  'google-sat': {
+    url: 'https://mt{s0}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+    attrib: 'Imagery © Google',
+  },
+  'google-hybrid': {
+    url: 'https://mt{s0}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=zh-CN',
+    attrib: 'Map data / Imagery © Google',
+  },
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.08';
+const APP_VERSION = '1.09';
 
 const state = {
   manifest: null,

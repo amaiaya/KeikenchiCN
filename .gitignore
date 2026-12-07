@@ -40,3 +40,6 @@ web/penghu_adjust.html
 
 # 本机排查用的临时脚本一律不入库
 *.ps1
+
+# 本地隧道工具（不入库）
+.cache_tools/
