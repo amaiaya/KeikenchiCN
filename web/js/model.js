@@ -6,8 +6,8 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.10';
-import { GCJ_DATASETS, gcj2wgs } from './projections.js?v=1.10';
+import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.11';
+import { boundaryGcjMode, gcj2wgs } from './projections.js?v=1.11';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
@@ -409,19 +409,29 @@ export class Model {
   }
 
   // ------------------------------------------------------------------
-  pick(view, px, py, screenToLonLat, useGcj = false) {
+  /**
+   * 拾取：底图开了 GCJ-02 时，屏幕坐标对应的是偏移后的位置，
+   * 要按各数据集自己的转换方式反算回 WGS84 再命中测试；
+   * 台湾那种「本岛不转、离岛转」的混合情况两头都试一次。
+   */
+  pick(view, px, py, screenToLonLat, gcjProfile = 'none') {
     const hit = screenToLonLat(view, px, py);
     if (!hit) return null;
     const [rawLon, rawLat] = hit;
-    const wgsHit = useGcj ? gcj2wgs(rawLon, rawLat) : null;
+    const wgsHit = gcjProfile === 'none' ? null : gcj2wgs(rawLon, rawLat);
     for (const ds of this.datasets) {
       const entry = ds.levelCache.get(ds.level);
       if (!ds.visible || !entry) continue;
-      const [lon, lat] = (useGcj && GCJ_DATASETS.has(ds.id)) ? wgsHit : [rawLon, rawLat];
-      const b = entry.bboxes;
-      for (let i = 0; i < entry.regions; i++) {
-        if (lon < b[i * 4] || lon > b[i * 4 + 2] || lat < b[i * 4 + 1] || lat > b[i * 4 + 3]) continue;
-        if (this.contains(entry, i, lon, lat)) return { ds, index: i, entry };
+      const mode = boundaryGcjMode(gcjProfile, ds.id);
+      const candidates = mode === 1 ? [wgsHit]
+        : mode === 2 ? [wgsHit, [rawLon, rawLat]]
+        : [[rawLon, rawLat]];
+      for (const [lon, lat] of candidates) {
+        const b = entry.bboxes;
+        for (let i = 0; i < entry.regions; i++) {
+          if (lon < b[i * 4] || lon > b[i * 4 + 2] || lat < b[i * 4 + 1] || lat > b[i * 4 + 3]) continue;
+          if (this.contains(entry, i, lon, lat)) return { ds, index: i, entry };
+        }
       }
     }
     return null;

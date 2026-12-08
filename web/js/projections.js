@@ -183,7 +183,68 @@ export function gcj2wgs(lon, lat) {
   return [lon * 2 - glon, lat * 2 - glat];
 }
 
-export const GCJ_DATASETS = new Set(['mainland', 'hongkong', 'macau']);
+// ---------------------------------------------------------------------------
+// GCJ-02 适用范围
+//
+// 底图分三种转换配置（gcjProfile）：
+//   amap       高德地图：大陆/港澳整块转换；台湾只转「离岛」，本岛（含琉球屿、龟山岛、
+//              基隆屿、花瓶屿）保持 WGS
+//   amap_sat   高德卫星：大陆/港澳/台湾（台澎金马全部）都转换
+//   google_map 谷歌地图：只有中国大陆转换，港澳台都不转
+// 谷歌卫星、谷歌混合、OSM、ArcGIS、无底图都不转换。
+// ---------------------------------------------------------------------------
+
+/** 台湾「不转换」的核心范围：本岛 + 琉球屿 + 龟山岛 + 基隆屿 + 花瓶屿 */
+export function isTwCore(lon, lat) {
+  if (lon >= 120.02 && lon <= 122.0 && lat >= 21.86 && lat <= 25.30) {
+    // 本岛东南外海的绿岛、兰屿不在范围内
+    if (!(lat < 22.8 && lon > 121.35)) return true;
+  }
+  // 花瓶屿（彭佳屿、棉花屿不在此列，仍要转换）
+  return lon >= 121.935 && lon <= 121.955 && lat >= 25.415 && lat <= 25.435;
+}
+
+/** 台澎金马全域（用于轨迹点判断） */
+export function isTwRegion(lon, lat) {
+  if (lon >= 119.90 && lon <= 122.15 && lat >= 21.85 && lat <= 25.36) return true;   // 本岛与东部离岛
+  if (lon >= 121.90 && lon <= 122.20 && lat > 25.36 && lat <= 25.72) return true;    // 棉花屿、彭佳屿
+  if (lon >= 119.25 && lon <= 119.80 && lat >= 23.15 && lat <= 23.85) return true;   // 澎湖
+  if (lon >= 118.10 && lon <= 118.55 && lat >= 24.30 && lat <= 24.60) return true;   // 金门
+  if (lon >= 119.85 && lon <= 120.60 && lat >= 25.85 && lat <= 26.45) return true;   // 马祖
+  if (lon >= 119.40 && lon <= 119.50 && lat >= 24.98 && lat <= 25.03) return true;   // 乌坵
+  return false;
+}
+
+/** 香港与澳门（谷歌地图下这两地不转） */
+export function isHkMo(lon, lat) {
+  if (lon >= 113.80 && lon <= 114.45 && lat >= 22.14 && lat <= 22.57) return true;
+  return lon >= 113.52 && lon <= 113.60 && lat >= 22.10 && lat <= 22.22;
+}
+
+/** 边界用：某个数据集在该底图下要怎么转（0 不转 / 1 整块转 / 2 台湾离岛专用） */
+export function boundaryGcjMode(profile, dsId) {
+  if (profile === 'amap') {
+    if (dsId === 'mainland' || dsId === 'hongkong' || dsId === 'macau') return 1;
+    if (dsId === 'taiwan') return 2;
+    return 0;
+  }
+  if (profile === 'amap_sat') {
+    if (dsId === 'mainland' || dsId === 'hongkong' || dsId === 'macau' || dsId === 'taiwan') return 1;
+    return 0;
+  }
+  if (profile === 'google_map') {
+    return dsId === 'mainland' ? 1 : 0;
+  }
+  return 0;
+}
+
+/** 轨迹点用：0 不转 / 3 大陆+港澳+台湾全境 / 4 大陆+港澳+台湾离岛 / 5 仅大陆 */
+export function pointsGcjMode(profile) {
+  if (profile === 'amap') return 4;
+  if (profile === 'amap_sat') return 3;
+  if (profile === 'google_map') return 5;
+  return 0;
+}
 
 // ---------------------------------------------------------------------------
 // GLSL：与上面完全一致的投影实现
@@ -195,7 +256,9 @@ uniform float uScale;       // 每「world 度」的像素数
 uniform vec2 uViewport;     // 画布像素尺寸
 uniform mat3 uRot;          // globe 旋转
 uniform float uRadius;      // globe 球半径（像素）
-uniform int uGcjMode;       // 0=不转换 1=全部转为GCJ-02 2=仅中国大陆与港澳区域转为GCJ-02
+uniform int uGcjMode;       // 0 不转 / 1 整块转 / 2 台湾离岛 / 3 大陆+港澳+台湾 / 4 同上但排除台湾本岛 / 5 仅大陆
+uniform sampler2D uChinaMask;  // 中国大陆覆盖率蒙版（白=境内），WGS84 经纬度采样
+uniform vec4 uMaskRect;        // 蒙版覆盖范围：x0,y0,x1,y1
 
 const float PI = 3.141592653589793;
 const float GCJ_A = 6378245.0;
@@ -206,17 +269,47 @@ const float ROB_X[19] = float[19](1.0,0.9986,0.9954,0.99,0.9822,0.973,0.96,0.942
 const float ROB_Y[19] = float[19](0.0,0.062,0.124,0.186,0.248,0.31,0.372,0.434,0.4958,0.5571,
                                   0.6176,0.6769,0.7346,0.7903,0.8435,0.8936,0.9394,0.9761,1.0);
 
-bool isInChinaMainlandOrHKMO(vec2 p) {
+bool isTwCore(vec2 p) {
   float lon = p.x;
   float lat = p.y;
-  if (lon < 73.3 || lon > 135.2 || lat < 3.5 || lat > 53.7) return false;
-  // 排除台湾及东北离岛（保留福建沿海）
-  if (lon > 119.3 && lon < 122.4 && lat > 21.7 && lat < 26.6 && (lon > 119.8 || lat < 24.4)) return false;
-  // 排除朝鲜半岛及日本
-  if (lon > 124.2 && lat < 38.7) return false;
-  if (lon > 124.5 && lat < 40.5 && (lon - 124.5) > (lat - 39.8) * 1.6) return false;
-  if (lon > 130.7 && lat < 42.6) return false;
-  return true;
+  if (lon >= 120.02 && lon <= 122.0 && lat >= 21.86 && lat <= 25.30) {
+    if (!(lat < 22.8 && lon > 121.35)) return true;   // 排除绿岛、兰屿
+  }
+  return lon >= 121.935 && lon <= 121.955 && lat >= 25.415 && lat <= 25.435;  // 花瓶屿
+}
+
+bool isTwRegion(vec2 p) {
+  float lon = p.x;
+  float lat = p.y;
+  if (lon >= 119.90 && lon <= 122.15 && lat >= 21.85 && lat <= 25.36) return true;
+  if (lon >= 121.90 && lon <= 122.20 && lat > 25.36 && lat <= 25.72) return true;
+  if (lon >= 119.25 && lon <= 119.80 && lat >= 23.15 && lat <= 23.85) return true;
+  if (lon >= 118.10 && lon <= 118.55 && lat >= 24.30 && lat <= 24.60) return true;
+  if (lon >= 119.85 && lon <= 120.60 && lat >= 25.85 && lat <= 26.45) return true;
+  return lon >= 119.40 && lon <= 119.50 && lat >= 24.98 && lat <= 25.03;
+}
+
+bool isHkMo(vec2 p) {
+  if (p.x >= 113.80 && p.x <= 114.45 && p.y >= 22.14 && p.y <= 22.57) return true;
+  return p.x >= 113.52 && p.x <= 113.60 && p.y >= 22.10 && p.y <= 22.22;
+}
+
+float chinaMaskAt(vec2 p) {
+  vec2 span = uMaskRect.zw - uMaskRect.xy;
+  vec2 uv = (p - uMaskRect.xy) / span;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+  return textureLod(uChinaMask, vec2(uv.x, 1.0 - uv.y), 0.0).r;
+}
+
+bool needGcj(vec2 p) {
+  if (uGcjMode == 0) return false;
+  if (uGcjMode == 1) return true;
+  if (uGcjMode == 2) return !isTwCore(p);
+  bool cn = chinaMaskAt(p) > 0.5;
+  if (uGcjMode == 3) return cn || isHkMo(p) || isTwRegion(p);
+  if (uGcjMode == 4) return (cn || isHkMo(p) || isTwRegion(p)) && !isTwCore(p);
+  if (uGcjMode == 5) return cn && !isHkMo(p) && !isTwRegion(p);
+  return false;
 }
 
 vec2 wgs2gcjPoint(vec2 p) {
@@ -242,9 +335,8 @@ vec2 wgs2gcjPoint(vec2 p) {
 }
 
 vec2 applyGcj(vec2 lonlat) {
-  if (uGcjMode == 1) return wgs2gcjPoint(lonlat);
-  if (uGcjMode == 2 && isInChinaMainlandOrHKMO(lonlat)) return wgs2gcjPoint(lonlat);
-  return lonlat;
+  if (uGcjMode == 0) return lonlat;
+  return needGcj(lonlat) ? wgs2gcjPoint(lonlat) : lonlat;
 }
 
 float mercY(float lat) {

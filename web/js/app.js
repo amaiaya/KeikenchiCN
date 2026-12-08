@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.10';
-import { View, LabelLayer } from './view.js?v=1.10';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.10';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs } from './projections.js?v=1.10';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.10';
+import { MapRenderer } from './renderer.js?v=1.11';
+import { View, LabelLayer } from './view.js?v=1.11';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.11';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.11';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.11';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -26,17 +26,18 @@ const BASEMAPS = {
   amap: {
     url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
     attrib: '地图数据 © 高德地图',
-    gcj: true,
+    gcjProfile: 'amap',
   },
   'amap-sat': {
     url: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
     attrib: '影像 © 高德地图',
-    gcj: true,
+    gcjProfile: 'amap_sat',
   },
   // 谷歌：国际站瓦片是 WGS84，与边界对齐；需要网络能连上 Google。
   google: {
     url: 'https://mt{s0}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=zh-CN',
     attrib: 'Map data © Google',
+    gcjProfile: 'google_map',
   },
   'google-sat': {
     url: 'https://mt{s0}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
@@ -49,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.10';
+const APP_VERSION = '1.11';
 
 const state = {
   manifest: null,
@@ -216,7 +217,7 @@ async function boot() {
     codes: regionHighlightCodes_cached ? regionHighlightCodes_cached.size : -1,
     ready: !!(state.model && state.renderer && state.renderer.datasets.length),
   });
-  window.__keikenchiLib = { state, renderer, refreshRegionHighlight, regionHighlightCodes };
+  window.__keikenchiLib = { state, renderer, refreshRegionHighlight, regionHighlightCodes, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo };
 }
 
 /** 拖动/缩放期间先画低精度轨迹点，停下来再补全，保证交互不卡 */
@@ -274,7 +275,7 @@ function loop() {
       state.frameCount = (state.frameCount || 0) + 1;
       try {
         state.renderer.draw(view);
-        state.labels.render(state.view, state.model, 120, !!state.renderer.useGcj);
+        state.labels.render(state.view, state.model, 120, state.renderer.gcjProfile);
         updateViewInfo();
       } catch (err) {
         console.error(err);
@@ -315,7 +316,7 @@ function updateViewInfo() {
   if (state.cursor && v) {
     const hit = screenToLonLat(state.view.view, state.cursor.x, state.cursor.y);
     if (hit) {
-      const gcj = !!(state.renderer && state.renderer.useGcj);
+      const gcj = !!(state.renderer && state.renderer.gcjProfile !== 'none');
       [curLon, curLat] = gcj ? gcj2wgs(hit[0], hit[1]) : hit;
     }
   }
@@ -362,7 +363,7 @@ function handleHover(px, py) {
       state.hovered = null;
       return;
     }
-    const hit = state.model.pick(state.view.view, px, py, screenToLonLat, !!state.renderer.useGcj);
+    const hit = state.model.pick(state.view.view, px, py, screenToLonLat, state.renderer.gcjProfile || 'none');
     if (!hit) {
       card.classList.remove('show');
       state.hovered = null;
@@ -402,7 +403,7 @@ function isLeafLevel(ds) {
 }
 
 function handleSelect(px, py) {
-  const hit = state.model.pick(state.view.view, px, py, screenToLonLat, !!state.renderer.useGcj);
+  const hit = state.model.pick(state.view.view, px, py, screenToLonLat, state.renderer.gcjProfile || 'none');
   if (!hit) {
     closeEditor();
     return;
@@ -822,7 +823,7 @@ function setBasemap(key, remember = true) {
   if (remember) {
     try { localStorage.setItem(BASEMAP_KEY, realKey); } catch { /* 忽略 */ }
   }
-  state.renderer.setTileSource(cfg.url, !!cfg.gcj);
+  state.renderer.setTileSource(cfg.url, cfg.gcjProfile || 'none');
   for (const id of ['sel-basemap']) {
     const node = el(id);
     if (node) node.value = realKey;

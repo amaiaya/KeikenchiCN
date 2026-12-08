@@ -3,8 +3,8 @@
  */
 import {
   PROJECTIONS, toWorld, fromWorld, mercY, mercYInv, MAX_MERC_LAT,
-  screenToLonLat, lonLatToScreen, globeMatrix, GCJ_DATASETS, wgs2gcj,
-} from './projections.js?v=1.10';
+  screenToLonLat, lonLatToScreen, globeMatrix, boundaryGcjMode, isTwCore, wgs2gcj,
+} from './projections.js?v=1.11';
 
 export class View {
   constructor(canvas, model) {
@@ -333,7 +333,7 @@ export class LabelLayer {
     this.enabled = true;
   }
 
-  render(view, model, maxLabels = 120, useGcj = false) {
+  render(view, model, maxLabels = 120, gcjProfile = 'none') {
     const container = this.container;
     if (!this.enabled) {
       container.textContent = '';
@@ -342,7 +342,7 @@ export class LabelLayer {
     const items = [];
     for (const ds of model.datasets) {
       if (!ds.visible || !ds.display) continue;
-      const shiftGcj = useGcj && GCJ_DATASETS.has(ds.id);
+      const gcjMode = boundaryGcjMode(gcjProfile, ds.id);
       const nodes = model.nodesAtDepth(ds, ds.level);
       for (const node of nodes.values()) {
         if (node.label === 5) continue;
@@ -352,7 +352,8 @@ export class LabelLayer {
         let cy = node.anchor ? node.anchor[1] : (b[1] + b[3]) / 2;
         let bx0 = b[0];
         let bx1 = b[2];
-        if (shiftGcj) {
+        const shift = gcjMode === 1 || (gcjMode === 2 && !isTwCore(cx, cy));
+        if (shift) {
           const [gx, gy] = wgs2gcj(cx, cy);
           bx0 += gx - cx;
           bx1 += gx - cx;

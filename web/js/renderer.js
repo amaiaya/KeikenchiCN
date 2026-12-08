@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.10';
-import { GLSL_PROJECT, GCJ_DATASETS, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.10';
+import earcut from './vendor/earcut.js?v=1.11';
+import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.11';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -333,7 +333,10 @@ export class MapRenderer {
     this.tiles = new Map();
     this.tileMeshCache = new Map();
     this.tileSource = null;
-    this.useGcj = false;        // 是否把中国大陆、香港、澳门的边界和轨迹点实时转为 GCJ-02（高德底图时开启）
+    this.gcjProfile = 'none';   // GCJ-02 转换配置：none / amap / amap_sat / google_map
+    this.chinaMask = null;      // 中国大陆覆盖率蒙版（0/255，1024x512）
+    this.chinaMaskTex = null;
+    this.maskRect = [73.0, 3.0, 136.0, 54.0];
     this.tileQueue = 0;
     this.tileAttribs = new Map();
 
@@ -542,6 +545,85 @@ export class MapRenderer {
     }
     if (prog.uniforms.uRadius) gl.uniform1f(prog.uniforms.uRadius, ctx.uRadius * this.dpr);
     if (prog.uniforms.uGcjMode) gl.uniform1i(prog.uniforms.uGcjMode, 0);
+    if (prog.uniforms.uMaskRect) gl.uniform4fv(prog.uniforms.uMaskRect, this.maskRect);
+    if (prog.uniforms.uChinaMask) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.chinaMaskTex || this.emptyMaskTex());
+      gl.uniform1i(prog.uniforms.uChinaMask, 2);
+    }
+  }
+
+  /** 还没有蒙版时用一张 1x1 全黑纹理顶替，避免采样报错 */
+  emptyMaskTex() {
+    if (this._emptyMask) return this._emptyMask;
+    const gl = this.gl;
+    this._emptyMask = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this._emptyMask);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]));
+    return this._emptyMask;
+  }
+
+  /** 把中国大陆的轮廓画进一张 1024x512 的蒙版，供着色器和 JS 判断「是否在境内」 */
+  buildChinaMask(display) {
+    const { regionRingStart, ringPointStart, lon, lat, nRegions } = display.geo;
+    const W = 1024;
+    const H = 512;
+    const [x0, y0, x1, y1] = this.maskRect;
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    const kx = W / (x1 - x0);
+    const ky = H / (y1 - y0);
+    for (let r = 0; r < nRegions; r++) {
+      for (let g = regionRingStart[r]; g < regionRingStart[r + 1]; g++) {
+        const s = ringPointStart[g];
+        const e = ringPointStart[g + 1];
+        if (e - s < 3) continue;
+        ctx.beginPath();
+        for (let i = s; i < e; i++) {
+          const px = (lon[i] - x0) * kx;
+          const py = (y1 - lat[i]) * ky;
+          if (i === s) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    const px = ctx.getImageData(0, 0, W, H).data;
+    const mask = new Uint8Array(W * H);
+    for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4] > 127 ? 255 : 0;
+    this.chinaMask = mask;
+    this.chinaMaskW = W;
+    this.chinaMaskH = H;
+
+    const gl = this.gl;
+    if (this.chinaMaskTex) gl.deleteTexture(this.chinaMaskTex);
+    this.chinaMaskTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.chinaMaskTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, W, H, 0, gl.RED, gl.UNSIGNED_BYTE, mask);
+  }
+
+  /** JS 侧查询：这个经纬度是否在中国大陆境内（与着色器用的是同一张蒙版） */
+  inChina(lon, lat) {
+    if (!this.chinaMask) return false;
+    const [x0, y0, x1, y1] = this.maskRect;
+    if (lon < x0 || lon > x1 || lat < y0 || lat > y1) return false;
+    const ix = Math.min(this.chinaMaskW - 1, Math.max(0, Math.floor((lon - x0) / (x1 - x0) * this.chinaMaskW)));
+    const iy = Math.min(this.chinaMaskH - 1, Math.max(0, Math.floor((y1 - lat) / (y1 - y0) * this.chinaMaskH)));
+    return this.chinaMask[iy * this.chinaMaskW + ix] > 127;
   }
 
   // ------------------------------------------------------------------
@@ -608,6 +690,11 @@ export class MapRenderer {
         continue;
       }
       this.buildMesh(ds, mesh, tol, buildRect, display, bucket);
+    }
+    // 大陆蒙版只需要一张：用首次拿到的大陆几何画一次就够（国家级轮廓与层级无关）
+    if (!this.chinaMask) {
+      const mainland = this.datasets.find((d) => d.id === 'mainland' && d.display);
+      if (mainland) this.buildChinaMask(mainland.display);
     }
     this.builtKey = view.proj === 'globe'
       ? `globe|${bucket}`
@@ -827,8 +914,8 @@ export class MapRenderer {
   // ------------------------------------------------------------------
   // 栅格底图
   // ------------------------------------------------------------------
-  setTileSource(template, useGcj = false) {
-    this.useGcj = !!useGcj;
+  setTileSource(template, gcjProfile = 'none') {
+    this.gcjProfile = gcjProfile || 'none';
     if (this.tileSource === template) return;
     this.tileSource = template;
     this.tileMeshCache.clear();
@@ -1030,7 +1117,7 @@ export class MapRenderer {
     for (const ds of this.datasets) {
       const mesh = this.meshes.get(ds.id);
       if (!ds.visible || !mesh || !mesh.vertexCount) continue;
-      if (fp.uniforms.uGcjMode) gl.uniform1i(fp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
+      if (fp.uniforms.uGcjMode) gl.uniform1i(fp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
       gl.bindVertexArray(mesh.fillVao);
       gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
     }
@@ -1065,7 +1152,7 @@ export class MapRenderer {
       for (const ds of this.datasets) {
         const mesh = this.meshes.get(ds.id);
         if (!ds.visible || !mesh || !mesh.segmentCount) continue;
-        if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
+        if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
         gl.bindVertexArray(mesh.lineVao);
         bindRange(mesh, 0);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
@@ -1080,7 +1167,7 @@ export class MapRenderer {
         for (const ds of this.datasets) {
           const mesh = this.meshes.get(ds.id);
           if (!ds.visible || !mesh || !mesh.regionSegs) continue;
-          if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, this.useGcj && GCJ_DATASETS.has(ds.id) ? 1 : 0);
+          if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
           let bound = false;
           for (const [gid, code] of this.highlightCodes) {
             const range = mesh.regionSegs.get(gid);
@@ -1103,7 +1190,7 @@ export class MapRenderer {
       const pp = this.pointProg;
       gl.useProgram(pp.program);
       this.applyCommonUniforms(pp, view);
-      if (pp.uniforms.uGcjMode) gl.uniform1i(pp.uniforms.uGcjMode, this.useGcj ? 2 : 0);
+      if (pp.uniforms.uGcjMode) gl.uniform1i(pp.uniforms.uGcjMode, pointsGcjMode(this.gcjProfile));
       const zoomLevel = Math.log2(Math.max(view.scale, 1e-6));
       const grow = Math.min(3, 1 + Math.max(0, zoomLevel - 3) * 0.17);
       const alpha = this.options.pointAlpha ?? 1;
