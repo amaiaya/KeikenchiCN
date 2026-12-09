@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.14';
-import { View, LabelLayer } from './view.js?v=1.14';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.14';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.14';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.14';
+import { MapRenderer } from './renderer.js?v=1.15';
+import { View, LabelLayer } from './view.js?v=1.15';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.15';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.15';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.15';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -50,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.14';
+const APP_VERSION = '1.15';
 
 const state = {
   manifest: null,
@@ -971,7 +971,9 @@ async function openAniCard(index, px, py) {
       + (pt.note ? `<div class="note">${escapeHtml(pt.note)}</div>` : '')
       + `<a class="link" href="https://anitabi.cn/map?bangumiId=${work[0]}" target="_blank" rel="noreferrer">在 anitabi 打开</a>`;
     if (pt.img) {
-      img.src = pt.img;
+      // 卡片只有 232 px 宽，用 h360 缩略图即可；原图动辄几百 KB，手机上要等半天
+      img.onerror = () => { img.style.display = 'none'; };
+      img.src = pt.img + (pt.img.includes('?') ? '&' : '?') + 'plan=h360';
       img.style.display = '';
     }
   } catch {

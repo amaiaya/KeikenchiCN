@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.14';
-import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.14';
+import earcut from './vendor/earcut.js?v=1.15';
+import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.15';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
