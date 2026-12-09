@@ -22,6 +22,7 @@ import webbrowser
 from datetime import date as date_cls
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.request
 from urllib.parse import urlparse
 
 WEB = Path(__file__).resolve().parent
@@ -30,6 +31,10 @@ LABEL_DIR = PROJECT / "add_labels"
 HISTORY_DIR = PROJECT / "history"
 TOTAL_LEVEL = PROJECT / "total_level.json"
 DATA_DIR = WEB / "data"
+OVERLAY_DIR = DATA_DIR / "overlay"
+# anitabi 圣地巡礼点位：主域的全量文件（官方 API 目前被 Cloudflare 拦，主域这份可用）
+ANITABI_URL = "https://www.anitabi.cn/d/g.json?d=0"
+OVERLAY_TTL = 6 * 3600      # 缓存半天，过期后自动重抓
 
 LABEL_ORDER = ["lived", "stayed", "visited", "alighted", "passed"]
 LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
@@ -237,6 +242,33 @@ def update_total_level(days):
 
 
 # ---------------------------------------------------------------------------
+def fetch_anitabi(force: bool = False) -> bytes:
+    """抓 anitabi 的全量点位文件，落盘缓存；主域不稳定时先用缓存顶着。"""
+    OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
+    cache = OVERLAY_DIR / "anitabi.json"
+    if not force and cache.exists() and (time.time() - cache.stat().st_mtime) < OVERLAY_TTL:
+        return cache.read_bytes()
+    req = urllib.request.Request(ANITABI_URL, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://www.anitabi.cn/",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = r.read()
+        if not raw.startswith(b"["):
+            raise ValueError("返回内容不是 JSON 数组")
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(cache)
+        return raw
+    except Exception:
+        if cache.exists():          # 抓不到就用旧的
+            return cache.read_bytes()
+        raise
+
+
+# ---------------------------------------------------------------------------
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB), **kwargs)
@@ -248,6 +280,26 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/overlay/anitabi":
+            try:
+                body = fetch_anitabi(force="force=1" in (parsed.query or ""))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as exc:      # noqa: BLE001
+                body = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            return
+        super().do_GET()
 
     def do_POST(self):
         parsed = urlparse(self.path)

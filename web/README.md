@@ -228,3 +228,23 @@ web/
     ├── geo.js          二进制解码
     └── vendor/earcut.js  多边形三角化（ISC，Mapbox）
 ```
+
+## 叠加地图：anitabi 圣地巡礼
+
+侧栏「叠加地图」里勾选 **anitabi 圣地巡礼**，会在行政区之上叠加全部作品点位
+（1581 部作品、约 5.4 万个点，按作品主色着色）。
+
+数据由本地服务代理抓取并缓存，浏览器不直连第三方：
+
+```
+GET /api/overlay/anitabi           # 命中缓存直接返回，半天过期后自动重抓
+GET /api/overlay/anitabi?force=1   # 强制重抓
+web/data/overlay/anitabi.json      # 缓存文件（随 web/data 一起不入库）
+```
+
+来源与许可以及坐标说明：
+
+- 数据来自 [anitabi](https://anitabi.cn/map)，遵循 **CC BY-NC-SA 4.0**（署名、非商业、相同方式共享），
+  页面上需保留署名与回链；
+- 点位的经纬度是 WGS84（他们用 Mapbox 渲染），可以直接和本页的边界、轨迹点对齐；
+- 高德底图开启 GCJ-02 转换时，点位会跟着用同一套规则偏移，保持与边界一致。

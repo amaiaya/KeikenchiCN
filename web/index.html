@@ -61,6 +61,16 @@
         </div>
       </section>
 
+      <section class="section" data-key="overlay">
+        <h2>叠加地图 <span class="chev">▾</span></h2>
+        <div class="body">
+          <div class="row"><label><input type="checkbox" id="chk-overlay-anitabi"> anitabi 圣地巡礼</label></div>
+          <div class="row" style="font-size:12px;color:var(--muted);line-height:1.6">
+            数据来自 <a href="https://anitabi.cn/map" target="_blank" rel="noreferrer">anitabi</a>（CC BY-NC-SA 4.0）
+          </div>
+        </div>
+      </section>
+
       <section class="section" data-key="viewinfo">
         <h2>视图信息 <span class="chev">▾</span></h2>
         <div class="body">
@@ -149,7 +159,7 @@
       <canvas id="map"></canvas>
       <div id="labels"></div>
       <div id="hovercard"></div>
-      <div id="hud" class="hud">v1.11 · @AmaiAya</div>
+      <div id="hud" class="hud">v1.12 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -221,6 +231,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js?v=1.11"></script>
+<script type="module" src="js/app.js?v=1.12"></script>
 </body>
 </html>

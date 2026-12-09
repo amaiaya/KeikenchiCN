@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.11';
-import { View, LabelLayer } from './view.js?v=1.11';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.11';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.11';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.11';
+import { MapRenderer } from './renderer.js?v=1.12';
+import { View, LabelLayer } from './view.js?v=1.12';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.12';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.12';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.12';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -50,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.11';
+const APP_VERSION = '1.12';
 
 const state = {
   manifest: null,
@@ -772,6 +772,9 @@ function bindAppearance() {
     saveAppearance();
     applyAppearance();
   };
+  const chkAnitabi = el('chk-overlay-anitabi');
+  if (chkAnitabi) chkAnitabi.onchange = (e) => setAnitabiOverlay(e.target.checked);
+
   el('chk-points').onchange = (e) => {
     state.appearance.showPoints = e.target.checked;
     saveAppearance();
@@ -814,6 +817,72 @@ function bindAppearance() {
   };
 
   applyAppearance();
+}
+
+// ---------------------------------------------------------------------------
+// 叠加地图：anitabi 圣地巡礼点位
+// ---------------------------------------------------------------------------
+let overlayAnitabi = null;      // 解析后的缓存：{count, data}
+
+function hexToRgb3(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return null;
+  const v = parseInt(m[1], 16);
+  return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+}
+
+function buildAnitabiPoints(raw) {
+  const works = Array.isArray(raw) ? (Array.isArray(raw[0]) ? raw[0] : raw) : [];
+  // 先数一遍点位总数，避免多次扩容
+  let total = 0;
+  for (const w of works) {
+    const pts = w[12];
+    if (Array.isArray(pts)) total += Math.floor(pts.length / 4);
+  }
+  const data = new Float32Array(total * 5);
+  let n = 0;
+  for (const w of works) {
+    const pts = w[12];
+    if (!Array.isArray(pts)) continue;
+    const color = hexToRgb3(w[5]) || [0.35, 0.45, 0.6];
+    for (let i = 0; i + 3 < pts.length; i += 4) {
+      const lat = pts[i + 1];
+      const lon = pts[i + 2];
+      if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+      const o = n * 5;
+      data[o] = lon;
+      data[o + 1] = lat;
+      data[o + 2] = color[0];
+      data[o + 3] = color[1];
+      data[o + 4] = color[2];
+      n++;
+    }
+  }
+  return { count: n, data };
+}
+
+async function setAnitabiOverlay(on) {
+  if (!on) {
+    state.renderer.setOverlayPoints(null);
+    state.needsRender = true;
+    return;
+  }
+  try {
+    if (!overlayAnitabi) {
+      toast('正在读取 anitabi 点位…');
+      const res = await fetch('/api/overlay/anitabi');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      overlayAnitabi = buildAnitabiPoints(raw);
+      toast(`圣地巡礼点位已载入：${overlayAnitabi.count.toLocaleString()} 个`);
+    }
+    state.renderer.setOverlayPoints(overlayAnitabi);
+    state.needsRender = true;
+  } catch (err) {
+    const chk = el('chk-overlay-anitabi');
+    if (chk) chk.checked = false;
+    toast(`读取 anitabi 点位失败：${err.message}`, true);
+  }
 }
 
 function setBasemap(key, remember = true) {
