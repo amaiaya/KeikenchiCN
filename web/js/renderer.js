@@ -4,8 +4,8 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
-import earcut from './vendor/earcut.js?v=1.12';
-import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.12';
+import earcut from './vendor/earcut.js?v=1.13';
+import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.13';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -1317,8 +1317,8 @@ export class MapRenderer {
       if (op.uniforms.uGcjMode) gl.uniform1i(op.uniforms.uGcjMode, pointsGcjMode(this.gcjProfile));
       // 缩得很小时点略小，放大后保持固定大小，避免糊成一片
       const z = Math.log2(Math.max(view.scale, 1e-6));
-      const grow = z < 4 ? 0.75 : z < 8 ? 1 : 1.25;
-      gl.uniform1f(op.uniforms.uSize, 5.0 * grow * this.dpr);
+      const grow = z < 4 ? 0.8 : z < 8 ? 1.05 : 1.3;
+      gl.uniform1f(op.uniforms.uSize, 9.0 * grow * this.dpr);
       gl.bindVertexArray(this.overlay.vao);
       gl.drawArrays(gl.POINTS, 0, this.overlay.count);
       gl.bindVertexArray(null);

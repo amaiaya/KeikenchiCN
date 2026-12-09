@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.12';
-import { View, LabelLayer } from './view.js?v=1.12';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.12';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.12';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.12';
+import { MapRenderer } from './renderer.js?v=1.13';
+import { View, LabelLayer } from './view.js?v=1.13';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.13';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.13';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.13';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -50,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.12';
+const APP_VERSION = '1.13';
 
 const state = {
   manifest: null,
@@ -403,6 +403,11 @@ function isLeafLevel(ds) {
 }
 
 function handleSelect(px, py) {
+  // 叠加了圣地巡礼点位时，点击不再打开行政区标签窗口（避免误改数据）
+  if (state.renderer && state.renderer.overlay) {
+    closeEditor();
+    return;
+  }
   const hit = state.model.pick(state.view.view, px, py, screenToLonLat, state.renderer.gcjProfile || 'none');
   if (!hit) {
     closeEditor();
@@ -877,6 +882,7 @@ async function setAnitabiOverlay(on) {
       toast(`圣地巡礼点位已载入：${overlayAnitabi.count.toLocaleString()} 个`);
     }
     state.renderer.setOverlayPoints(overlayAnitabi);
+    closeEditor();
     state.needsRender = true;
   } catch (err) {
     const chk = el('chk-overlay-anitabi');

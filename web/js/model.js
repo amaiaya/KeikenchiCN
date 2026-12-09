@@ -6,8 +6,8 @@
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.12';
-import { boundaryGcjMode, gcj2wgs } from './projections.js?v=1.12';
+import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.13';
+import { boundaryGcjMode, gcj2wgs } from './projections.js?v=1.13';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
 export const LABEL_CN = ['住居', '宿泊', '訪問', '接地', '通過'];
