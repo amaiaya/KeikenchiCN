@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.13';
-import { View, LabelLayer } from './view.js?v=1.13';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.13';
-import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.13';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.13';
+import { MapRenderer } from './renderer.js?v=1.14';
+import { View, LabelLayer } from './view.js?v=1.14';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.14';
+import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.14';
+import { loadPoints, loadPointFirst } from './geo.js?v=1.14';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -50,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.13';
+const APP_VERSION = '1.14';
 
 const state = {
   manifest: null,
@@ -403,11 +403,15 @@ function isLeafLevel(ds) {
 }
 
 function handleSelect(px, py) {
-  // 叠加了圣地巡礼点位时，点击不再打开行政区标签窗口（避免误改数据）
+  // 叠加了圣地巡礼点位时：点中点位就弹圣地卡片，没点中就什么都不做（不改行政区标签）
   if (state.renderer && state.renderer.overlay) {
     closeEditor();
+    const idx = nearestAnitabiPoint(px, py);
+    if (idx === null) closeAniCard();
+    else openAniCard(idx, px, py);
     return;
   }
+  closeAniCard();
   const hit = state.model.pick(state.view.view, px, py, screenToLonLat, state.renderer.gcjProfile || 'none');
   if (!hit) {
     closeEditor();
@@ -777,6 +781,9 @@ function bindAppearance() {
     saveAppearance();
     applyAppearance();
   };
+  const aniClose = el('anicard-close');
+  if (aniClose) aniClose.onclick = () => closeAniCard();
+
   const chkAnitabi = el('chk-overlay-anitabi');
   if (chkAnitabi) chkAnitabi.onchange = (e) => setAnitabiOverlay(e.target.checked);
 
@@ -845,8 +852,14 @@ function buildAnitabiPoints(raw) {
     if (Array.isArray(pts)) total += Math.floor(pts.length / 4);
   }
   const data = new Float32Array(total * 5);
+  // 点击拾取用的元信息：每个点的经纬度、所属作品下标、点位 id
+  const metaLon = new Float32Array(total);
+  const metaLat = new Float32Array(total);
+  const metaWork = new Int32Array(total);
+  const metaPid = new Array(total);
   let n = 0;
-  for (const w of works) {
+  for (let wi = 0; wi < works.length; wi++) {
+    const w = works[wi];
     const pts = w[12];
     if (!Array.isArray(pts)) continue;
     const color = hexToRgb3(w[5]) || [0.35, 0.45, 0.6];
@@ -860,15 +873,20 @@ function buildAnitabiPoints(raw) {
       data[o + 2] = color[0];
       data[o + 3] = color[1];
       data[o + 4] = color[2];
+      metaLon[n] = lon;
+      metaLat[n] = lat;
+      metaWork[n] = wi;
+      metaPid[n] = pts[i];
       n++;
     }
   }
-  return { count: n, data };
+  return { count: n, data, metaLon, metaLat, metaWork, metaPid, works };
 }
 
 async function setAnitabiOverlay(on) {
   if (!on) {
     state.renderer.setOverlayPoints(null);
+    closeAniCard();
     state.needsRender = true;
     return;
   }
@@ -888,6 +906,76 @@ async function setAnitabiOverlay(on) {
     const chk = el('chk-overlay-anitabi');
     if (chk) chk.checked = false;
     toast(`读取 anitabi 点位失败：${err.message}`, true);
+  }
+}
+
+/** 点到叠加点位：把屏幕坐标换算成经纬度，找最近的一个（容差按屏幕像素折算） */
+function nearestAnitabiPoint(px, py) {
+  if (!overlayAnitabi || !overlayAnitabi.count) return null;
+  const hit = screenToLonLat(state.view.view, px, py);
+  if (!hit) return null;
+  const [lon, lat] = hit;
+  // 高德底图下画面是 GCJ-02，先把点击位置反算回 WGS84
+  const [wlon, wlat] = state.renderer.gcjProfile && state.renderer.gcjProfile !== 'none'
+    ? gcj2wgs(lon, lat) : [lon, lat];
+  const tol = 16 / state.view.scale;             // 屏幕上 16 px 对应的经纬度（手指点也算得中）
+  const ml = Math.cos(wlat * Math.PI / 180);
+  let best = -1;
+  let bestD = tol * tol;
+  const { metaLon, metaLat } = overlayAnitabi;
+  for (let i = 0; i < overlayAnitabi.count; i++) {
+    const dx = (metaLon[i] - wlon) * ml;
+    const dy = metaLat[i] - wlat;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best < 0 ? null : best;
+}
+
+function closeAniCard() {
+  el('anicard').classList.remove('show');
+}
+
+async function openAniCard(index, px, py) {
+  const card = el('anicard');
+  const works = overlayAnitabi.works;
+  const wi = overlayAnitabi.metaWork[index];
+  const pid = overlayAnitabi.metaPid[index];
+  const work = works[wi] || [];
+  const title = work[1] || work[3] || '未知作品';
+  const orig = work[3] && work[3] !== title ? work[3] : '';
+  const body = card.querySelector('.body');
+  const img = card.querySelector('img');
+  img.style.display = 'none';
+  img.removeAttribute('src');
+  body.innerHTML = `<div class="title">${escapeHtml(title)}</div>`
+    + (orig ? `<div class="sub">${escapeHtml(orig)}</div>` : '')
+    + '<div class="sub">正在读取点位信息…</div>'
+    + `<a class="link" href="https://anitabi.cn/map?bangumiId=${work[0]}" target="_blank" rel="noreferrer">在 anitabi 打开</a>`;
+  card.classList.add('show');
+  const stage = el('map-area').getBoundingClientRect();
+  card.style.left = `${Math.max(8, Math.min(px + 14, stage.width - 244))}px`;
+  card.style.top = `${Math.max(8, Math.min(py + 14, stage.height - 220))}px`;
+
+  try {
+    const res = await fetch(`/api/overlay/anitabi/work/${work[0]}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const detail = await res.json();
+    const pt = (detail.points || {})[pid] || {};
+    const name = pt.cn || pt.name || '';
+    const ep = pt.ep ? `第 ${pt.ep} 集` : '';
+    const s = pt.s ? ` · ${Math.floor(pt.s / 60)}:${String(Math.round(pt.s % 60)).padStart(2, '0')}` : '';
+    body.innerHTML = `<div class="title">${escapeHtml(name || title)}</div>`
+      + (name && pt.name && pt.name !== name ? `<div class="sub">${escapeHtml(pt.name)}</div>` : '')
+      + `<div class="sub">${escapeHtml(detail.cn || title)}${ep ? ' · ' + ep + s : ''}</div>`
+      + (pt.note ? `<div class="note">${escapeHtml(pt.note)}</div>` : '')
+      + `<a class="link" href="https://anitabi.cn/map?bangumiId=${work[0]}" target="_blank" rel="noreferrer">在 anitabi 打开</a>`;
+    if (pt.img) {
+      img.src = pt.img;
+      img.style.display = '';
+    }
+  } catch {
+    body.querySelector('.sub:last-of-type');
   }
 }
 

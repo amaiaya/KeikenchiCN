@@ -4,7 +4,7 @@
 import {
   PROJECTIONS, toWorld, fromWorld, mercY, mercYInv, MAX_MERC_LAT,
   screenToLonLat, lonLatToScreen, globeMatrix, boundaryGcjMode, isTwCore, wgs2gcj,
-} from './projections.js?v=1.13';
+} from './projections.js?v=1.14';
 
 export class View {
   constructor(canvas, model) {

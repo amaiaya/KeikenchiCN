@@ -268,6 +268,68 @@ def fetch_anitabi(force: bool = False) -> bytes:
         raise
 
 
+ANITABI_GROUP_URL = "https://www.anitabi.cn/d/g{g}.json?d=0"
+ANITABI_GROUP_SIZE = 250      # 主域按 250 部作品一组切分
+
+
+def fetch_anitabi_group(group: int) -> list:
+    """抓某一份分组文件（含点位名称、集数、截图路径），带磁盘缓存。"""
+    OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
+    cache = OVERLAY_DIR / f"anitabi_g{int(group)}.json"
+    if cache.exists() and (time.time() - cache.stat().st_mtime) < OVERLAY_TTL:
+        return json.loads(cache.read_bytes())
+    url = ANITABI_GROUP_URL.format(g=int(group))
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://www.anitabi.cn/",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = r.read()
+        data = json.loads(raw)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(cache)
+        return data
+    except Exception:
+        if cache.exists():
+            return json.loads(cache.read_bytes())
+        raise
+
+
+def anitabi_work_detail(work_id: int) -> dict:
+    """按作品 id 取点位详情；分组是按 250 部一段切的，所以先定位组号。"""
+    bulk = json.loads(fetch_anitabi())
+    works = bulk[0] if isinstance(bulk, list) and bulk and isinstance(bulk[0], list) else bulk
+    idx = next((i for i, w in enumerate(works) if w and w[0] == work_id), None)
+    if idx is None:
+        raise KeyError(f"找不到作品 {work_id}")
+    group = idx // ANITABI_GROUP_SIZE
+    data = fetch_anitabi_group(group)
+    work = next((w for w in data if w and w[0] == work_id), None)
+    if work is None:
+        raise KeyError(f"分组 {group} 里没有作品 {work_id}")
+    points = {}
+    for pt in work[2] or []:
+        if not isinstance(pt, list) or not pt:
+            continue
+        pid = pt[0]
+        img = pt[6] if len(pt) > 6 and isinstance(pt[6], str) else ""
+        if img.startswith("/images/"):
+            img = "https://image-anitabi.magiconch.com/" + img[len("/images/"):]
+        points[pid] = {
+            "name": pt[1] if len(pt) > 1 else "",
+            "cn": pt[2] if len(pt) > 2 else "",
+            "ep": pt[8] if len(pt) > 8 else 0,
+            "s": pt[9] if len(pt) > 9 else 0,
+            "note": pt[10] if len(pt) > 10 and isinstance(pt[10], str) else "",
+            "img": img,
+        }
+    # 分组文件里只有点位信息，作品名/主色/封面在总表里，前端已经有了
+    return {"id": work_id, "points": points}
+
+
 # ---------------------------------------------------------------------------
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -283,6 +345,23 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/overlay/anitabi/work/"):
+            try:
+                wid = int(parsed.path.rsplit("/", 1)[-1])
+                body = json.dumps(anitabi_work_detail(wid), ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as exc:      # noqa: BLE001
+                body = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            return
         if parsed.path == "/api/overlay/anitabi":
             try:
                 body = fetch_anitabi(force="force=1" in (parsed.query or ""))
