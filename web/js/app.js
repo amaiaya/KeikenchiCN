@@ -1,8 +1,8 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { MapRenderer } from './renderer.js?v=1.15';
-import { View, LabelLayer } from './view.js?v=1.15';
+import { MapRenderer } from './renderer.js?v=1.16';
+import { View, LabelLayer } from './view.js?v=1.16';
 import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.15';
 import { PROJECTIONS, screenToLonLat, lonLatToScreen, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.15';
 import { loadPoints, loadPointFirst } from './geo.js?v=1.15';
@@ -50,7 +50,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.15';
+const APP_VERSION = '1.16';
 
 const state = {
   manifest: null,
@@ -146,14 +146,11 @@ async function boot() {
     await ensureLevel(ds);
   }
   setLoading('读取轨迹点…');
-  const points = await loadPoints('data/points.bin.gz');
+  const [points, pointFirst] = await Promise.all([
+    loadPoints('data/points.bin.gz'),
+    loadPointFirst('data/points_first.bin.gz').catch(() => null),
+  ]);
   state.points = points;
-  let pointFirst = null;
-  try {
-    pointFirst = await loadPointFirst('data/points_first.bin.gz');
-  } catch {
-    pointFirst = null;   // 没有掩码时按全量显示
-  }
   state.pointFirst = pointFirst;
   renderer.setPoints(points, pointFirst);
 
@@ -171,7 +168,8 @@ async function boot() {
   });
   view.onHover = handleHover;
   view.onSelect = handleSelect;
-  view.onChange = () => { markMoving(); syncHash(); };
+  view.onChange = markMoving;
+  window.addEventListener('pagehide', syncHash);
   view._proj = { screenToLonLat };
 
   // WebGL 上下文丢失/恢复
@@ -231,6 +229,7 @@ function markMoving() {
   lowDetailTimer = setTimeout(() => {
     renderer.options.lowDetail = false;
     state.needsRender = true;
+    syncHash();
   }, 180);
 }
 
@@ -268,14 +267,15 @@ async function changeLevel(ds, index) {
 // ---------------------------------------------------------------------------
 function loop() {
   try {
-    if (typeof state.resize === 'function') state.resize();
+    if (state.resize && (typeof ResizeObserver === 'undefined' ||
+        Math.min(window.devicePixelRatio || 1, 2) !== state.renderer.dpr)) state.resize();
     if (state.needsRender) {
       state.needsRender = false;
       const view = state.view.view;
       state.frameCount = (state.frameCount || 0) + 1;
       try {
         state.renderer.draw(view);
-        state.labels.render(state.view, state.model, 120, state.renderer.gcjProfile);
+        state.labels.render(view, state.model, 120, state.renderer.gcjProfile);
         updateViewInfo();
       } catch (err) {
         console.error(err);
@@ -296,7 +296,7 @@ let lastViewInfo = '';
 function updateViewInfo() {
   const v = state.view;
   if (!v || !state.renderer) return;
-  const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
+  const set = (id, text) => { const n = el(id); if (n && n.textContent !== text) n.textContent = text; };
   // 帧计数和错误提示每帧都刷新，方便判断主循环是否还在跑
   set('vinfo-frames', String(state.frameCount || 0));
   const errRow = el('vinfo-err-row');
@@ -306,7 +306,7 @@ function updateViewInfo() {
   }
 
   let tris = 0;
-  for (const m of state.renderer.meshes.values()) tris += (m.vertexCount || 0) / 3;
+  for (const m of state.renderer.meshes.values()) tris += (m.indexCount || 0) / 3;
   const lon = v.centerLon;
   const lat = v.centerLat;
 
@@ -353,10 +353,12 @@ let hoverRaf = 0;
 function handleHover(px, py) {
   // 视图信息里的「光标经纬度」：鼠标/手指只要在画布上就跟着走，不触发整屏重绘
   state.cursor = px < 0 ? null : { x: px, y: py };
-  if (state.view && state.renderer) updateViewInfo();
   if (hoverRaf) return;
   hoverRaf = requestAnimationFrame(() => {
     hoverRaf = 0;
+    updateViewInfo();
+    const px = state.cursor?.x ?? -1;
+    const py = state.cursor?.y ?? -1;
     const card = el('hovercard');
     if (px < 0) {
       card.classList.remove('show');
@@ -369,17 +371,23 @@ function handleHover(px, py) {
       state.hovered = null;
       return;
     }
+    const sameRegion = state.hovered?.ds === hit.ds && state.hovered.index === hit.index
+      && state.hovered.entry === hit.entry;
     state.hovered = hit;
     const { ds, index } = hit;
     const node = nodeOf(ds, index);
     const lab = node.label;
     const n = state.model.estimatePoints(node.count);
-    card.innerHTML = `
+    const rect = el('map-area').getBoundingClientRect();
+    if (!sameRegion || card.dataset.label !== String(lab) || card.dataset.count !== String(n)) {
+      card.dataset.label = lab;
+      card.dataset.count = n;
+      card.innerHTML = `
       <div class="t">${escapeHtml(node.path)}</div>
       <div class="l">${lab === NONE_INDEX ? '未踏' : LABEL_FULL[lab]}</div>
       <div class="l">轨迹点 ${node.count ? `≈ ${n.toLocaleString()}` : '0'} 个</div>
       <div class="hint">点击可修改标签</div>`;
-    const rect = el('map-area').getBoundingClientRect();
+    }
     const x = Math.min(px + 14, rect.width - 200);
     const y = Math.min(py + 14, rect.height - 90);
     card.style.left = `${x}px`;
@@ -541,7 +549,7 @@ function buildUI() {
   el('btn-sidebar').onclick = () => {
     const hidden = sidebar.classList.toggle('collapsed');
     try { localStorage.setItem(SIDEBAR_KEY, hidden ? 'hidden' : 'shown'); } catch (e) { /* 忽略 */ }
-    resize();
+    state.resize();
     state.needsRender = true;
   };
 
@@ -985,6 +993,8 @@ function setBasemap(key, remember = true) {
   const cfg = BASEMAPS[key] || BASEMAPS[''];
   const realKey = BASEMAPS[key] ? key : '';
   state.basemap = realKey;
+  state.view.basemap = !!realKey;
+  state.view.applyZoom();
   if (remember) {
     try { localStorage.setItem(BASEMAP_KEY, realKey); } catch { /* 忽略 */ }
   }

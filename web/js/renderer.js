@@ -4,8 +4,9 @@
  * 所有几何都以「经纬度」上传一次，投影在顶点着色器里完成，
  * 因此切换投影、平移、缩放都不需要重新上传几何。
  */
+import { tileRange } from './tiles.js?v=1.16';
 import earcut from './vendor/earcut.js?v=1.15';
-import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, mercY, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.15';
+import { GLSL_PROJECT, boundaryGcjMode, pointsGcjMode, fromWorld, MAX_MERC_LAT } from './projections.js?v=1.15';
 
 const FILL_VS = /* glsl */ `#version 300 es
 precision highp float;
@@ -160,13 +161,14 @@ const TILE_VS = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 aLonLat;
 in vec2 aUV;
+uniform vec3 uTileUV;
 out vec2 vUV;
 out float vFacing;
 ${GLSL_PROJECT}
 void main() {
   float facing;
   gl_Position = projectPoint(aLonLat, facing);
-  vUV = aUV;
+  vUV = uTileUV.xy + aUV * uTileUV.z;
   vFacing = facing;
 }`;
 
@@ -247,25 +249,24 @@ function pixelDegrees(view) {
   return 1 / Math.max(view.scale, 1e-6);
 }
 
-/** Douglas-Peucker，输入为 [x0,y0,x1,y1,...] */
-function simplify(points, tol) {
-  const n = points.length / 2;
-  if (n <= 4 || tol <= 0) return points;
+/** Douglas-Peucker 直接读取原始经纬度，避免为每个缩放档复制整条环。 */
+function simplify(lon, lat, start, n, tol) {
   const keep = new Uint8Array(n);
   keep[0] = 1;
   keep[n - 1] = 1;
-  const stack = [[0, n - 1]];
+  const stack = [0, n - 1];
   const tol2 = tol * tol;
   while (stack.length) {
-    const [first, last] = stack.pop();
+    const last = stack.pop();
+    const first = stack.pop();
     let maxD = -1;
     let idx = -1;
-    const ax = points[first * 2], ay = points[first * 2 + 1];
-    const bx = points[last * 2], by = points[last * 2 + 1];
+    const ax = lon[start + first], ay = lat[start + first];
+    const bx = lon[start + last], by = lat[start + last];
     const dx = bx - ax, dy = by - ay;
     const len2 = dx * dx + dy * dy;
     for (let i = first + 1; i < last; i++) {
-      const px = points[i * 2], py = points[i * 2 + 1];
+      const px = lon[start + i], py = lat[start + i];
       let d;
       if (len2 === 0) {
         d = (px - ax) * (px - ax) + (py - ay) * (py - ay);
@@ -279,12 +280,12 @@ function simplify(points, tol) {
     }
     if (maxD > tol2 && idx > 0) {
       keep[idx] = 1;
-      stack.push([first, idx], [idx, last]);
+      stack.push(first, idx, idx, last);
     }
   }
   const out = [];
-  for (let i = 0; i < n; i++) if (keep[i]) out.push(points[i * 2], points[i * 2 + 1]);
-  return out.length >= 6 ? out : points;
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(lon[start + i], lat[start + i]);
+  return out.length >= 6 ? out : null;
 }
 
 function lowerBound(arr, value) {
@@ -312,6 +313,8 @@ export class MapRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1]), gl.STATIC_DRAW);
 
+    this.diskVao = gl.createVertexArray();
+    gl.bindVertexArray(this.diskVao);
     this.diskBuf = gl.createBuffer();
     const circle = [];
     const seg = 128;
@@ -322,6 +325,9 @@ export class MapRenderer {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.diskBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(circle), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
 
   }
 
@@ -559,6 +565,10 @@ export class MapRenderer {
 
     for (const lod of this.lods) {
       if (!firstSeen) break;
+      if (lod.stride === 1 && firstSeen.length === lod.count) {
+        lod.first = upload(null, firstSeen);
+        continue;
+      }
       const mask = new Uint8Array(lod.count);
       for (let q = 0; q < lod.count; q++) mask[q] = firstSeen[q * lod.stride] || 0;
       lod.first = upload(null, mask);
@@ -702,44 +712,59 @@ export class MapRenderer {
     return tol > 1e-6 ? Math.round(Math.log2(Math.max(tol, 1e-9)) * 2) : 999;
   }
 
-  shouldRebuild(view) {
+  boundaryTolerance(view) {
     const tol = pixelDegrees(view) * 0.6;
+    // 连续缩放时暂用已有细节，最多跨两级。停手后按实际缩放档重建。
+    if (this.options.lowDetail && view.scale >= 1024 && this.builtTol >= tol / 4
+        && this.builtTol <= tol * 4 && this.builtProjection === view.proj) return this.builtTol;
+    return tol;
+  }
+
+  shouldRebuild(view) {
+    const tol = this.boundaryTolerance(view);
     const bucket = this.tolBucket(tol);
-    if (view.proj === 'globe') {
-      return this.builtKey !== `globe|${bucket}`;
+    // 层级和显隐可能在视图静止时改变（包括异步加载完成）。
+    for (const ds of this.datasets) {
+      const current = this.meshes.get(ds.id)?.display;
+      if (current !== (ds.visible && ds.display ? ds.display : undefined)) return true;
     }
+    if (this.builtKey !== `${view.proj}|${bucket}`) return true;
+    if (view.proj === 'globe') return false;
     const rect = this.viewRect(view);
-    const key = `${view.proj}|${bucket}`;
-    if (key !== this.builtKey) return true;
-    if (!this.builtRect) return true;
     const b = this.builtRect;
-    // 视野接近已构建范围边界时重建
-    const w = b[2] - b[0];
-    const h = b[3] - b[1];
-    // 只有视野逼近预构建范围的边缘才重建：阈值越大，拖动时重建次数越少
-    return rect[0] < b[0] + w * 0.3 || rect[2] > b[2] - w * 0.3
-        || rect[1] < b[1] + h * 0.3 || rect[3] > b[3] - h * 0.3;
+    if (!b) return true;
+    // 预加载每侧 60%，用到最后 10% 前刷新。
+    const dx = (b[2] - b[0]) * 0.1;
+    const dy = (b[3] - b[1]) * 0.1;
+    return rect[0] < b[0] + dx || rect[2] > b[2] - dx
+        || rect[1] < b[1] + dy || rect[3] > b[3] - dy;
   }
 
   rebuild(view) {
     const gl = this.gl;
-    const tol = pixelDegrees(view) * 0.6;
+    const tol = this.boundaryTolerance(view);
     const bucket = this.tolBucket(tol);
     const rect = this.viewRect(view);
     let buildRect = null;
+    let coverage = null;
     if (rect) {
       const w = rect[2] - rect[0];
       const h = rect[3] - rect[1];
-      // 先在世界坐标里留出 50% 余量，再换算回经纬度供包围盒裁剪使用
+      // 先在世界坐标里留出 60% 余量，再换算回经纬度供包围盒裁剪使用
       const x0 = rect[0] - w * 0.6;
       const x1 = rect[2] + w * 0.6;
       const y0 = rect[1] - h * 0.6;
       const y1 = rect[3] + h * 0.6;
+      coverage = [x0, y0, x1, y1];
       const corners = [fromWorld(view.proj, x0, y0), fromWorld(view.proj, x1, y0),
                        fromWorld(view.proj, x0, y1), fromWorld(view.proj, x1, y1)];
+      // 罗宾逊投影在最靠近赤道处还有一个经度极值。
+      if (view.proj === 'robinson' && y0 < 0 && y1 > 0) corners.push([x0, 0], [x1, 0]);
+      // 保留坐标纠偏余量，避免高倍率下边缘政区漏绘。
+      const pad = 0.02;
       buildRect = [
-        Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])),
-        Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1])),
+        Math.min(...corners.map((c) => c[0])) - pad, Math.min(...corners.map((c) => c[1])) - pad,
+        Math.max(...corners.map((c) => c[0])) + pad, Math.max(...corners.map((c) => c[1])) + pad,
       ];
     }
 
@@ -748,10 +773,19 @@ export class MapRenderer {
       const display = ds.display;
       const need = ds.visible && display;
       if (!need) {
-        if (mesh) { gl.deleteBuffer(mesh.vertexBuffer); gl.deleteBuffer(mesh.lineBuffer); this.meshes.delete(ds.id); }
+        if (mesh) {
+          gl.deleteVertexArray(mesh.fillVao);
+          gl.deleteVertexArray(mesh.lineVao);
+          gl.deleteBuffer(mesh.vertexBuffer);
+          gl.deleteBuffer(mesh.indexBuffer);
+          gl.deleteBuffer(mesh.lineBuffer);
+          this.meshes.delete(ds.id);
+        }
         continue;
       }
-      this.buildMesh(ds, mesh, tol, buildRect, display, bucket);
+      // 仅在经纬度与屏幕轴单调对应的投影中按线段端点裁剪。
+      const clipGeometry = view.scale >= 512 && (view.proj === 'mercator' || view.proj === 'equirect');
+      this.buildMesh(ds, mesh, tol, buildRect, display, bucket, clipGeometry);
     }
     // 大陆蒙版只需要一张：用首次拿到的大陆几何画一次就够（国家级轮廓与层级无关）
     if (!this.chinaMask) {
@@ -761,7 +795,9 @@ export class MapRenderer {
     this.builtKey = view.proj === 'globe'
       ? `globe|${bucket}`
       : `${view.proj}|${bucket}`;
-    this.builtRect = rect;
+    this.builtRect = coverage;
+    this.builtTol = tol;
+    this.builtProjection = view.proj;
   }
 
   /** 计算或从缓存获取单个区域在当前 bucket 下的三角化顶点与边界线段 */
@@ -783,7 +819,7 @@ export class MapRenderer {
       if (pts && pts.length >= 6) { rings.push(pts); ringIdx.push(r); }
     }
     if (!rings.length) {
-      cached = { verts: new Float32Array(0), segs: new Float32Array(0) };
+      cached = { verts: new Float32Array(0), indices: new Uint32Array(0), segs: new Float32Array(0) };
       cache.set(key, cached);
       return cached;
     }
@@ -806,24 +842,30 @@ export class MapRenderer {
       else groups.push({ outer: rings[i], holes: [] });   // 外环被抽样丢掉时退化成独立区域
     }
 
-    const vArr = [];
+    // 共用三角形顶点，保留 earcut 的原始三角形顺序。
+    let pointCount = 0;
+    for (const pts of rings) pointCount += pts.length / 2;
+    const verts = new Float32Array(pointCount * 3);
+    const indices = [];
+    let vertex = 0;
     for (const group of groups) {
-      const data = group.outer.slice();
+      const data = group.holes.length ? group.outer.slice() : group.outer;
       const holeIndices = [];
       for (const hole of group.holes) {
         holeIndices.push(data.length / 2);
         for (let i = 0; i < hole.length; i++) data.push(hole[i]);
       }
       const tri = earcut(data, holeIndices.length ? holeIndices : undefined, 2);
-      for (let t = 0; t < tri.length; t++) {
-        const pi = tri[t] * 2;
-        vArr.push(data[pi], data[pi + 1], gid);
+      for (const index of tri) indices.push(vertex + index);
+      for (let i = 0; i < data.length; i += 2) {
+        verts[3 * vertex] = data[i];
+        verts[3 * vertex + 1] = data[i + 1];
+        verts[3 * vertex + 2] = gid;
+        vertex++;
       }
     }
 
-    let totalSegFloats = 0;
-    for (const pts of rings) totalSegFloats += (pts.length / 2) * 4;
-    const segs = new Float32Array(totalSegFloats);
+    const segs = new Float32Array(pointCount * 4);
     let sp = 0;
     for (const pts of rings) {
       const n = pts.length / 2;
@@ -836,17 +878,16 @@ export class MapRenderer {
       }
     }
 
-    cached = { verts: new Float32Array(vArr), segs };
+    cached = { verts, indices: new Uint32Array(indices), segs };
     if (cache.size > 15000) cache.clear();
     cache.set(key, cached);
     return cached;
   }
 
-  buildMesh(ds, existing, tol, buildRect, display, bucket = this.tolBucket(tol)) {
+  buildMesh(ds, existing, tol, buildRect, display, bucket, clipGeometry) {
     const gl = this.gl;
     const { lon, nRegions } = display.geo;
     const bboxes = display.bboxes;
-    if (!ds.ringCache) ds.ringCache = new Map();
 
     const idxs = [];
     if (buildRect && lon.length) {
@@ -862,37 +903,49 @@ export class MapRenderer {
 
     // 如果当前数据集入选的区域列表、显示层级与抽样档位和已构建的完全一致，直接复用现有 VBO
     const meshKey = `${display.index}|${bucket}|${idxs.join(',')}`;
-    if (existing && existing.meshKey === meshKey && existing.vertexBuffer) {
-      return;
-    }
+    const sameFill = existing?.display === display && existing.meshKey === meshKey;
+    if (sameFill && !clipGeometry && !existing.clipped) return;
+    if (sameFill && !idxs.length) return;
 
     const parts = new Array(idxs.length);
+    let totalIndices = 0;
     let totalVertFloats = 0;
     let totalSegFloats = 0;
     for (let k = 0; k < idxs.length; k++) {
       const rm = this.regionMesh(ds, display, idxs[k], tol, bucket);
       parts[k] = rm;
+      totalIndices += rm.indices.length;
       totalVertFloats += rm.verts.length;
       totalSegFloats += rm.segs.length;
     }
 
-    const fillData = new Float32Array(totalVertFloats);
-    const segData = new Float32Array(totalSegFloats);
-    const regionSegs = new Map();   // 区域全局下标 -> [起始线段, 线段数]
-    let vp = 0;
+    // 平移时若政区未变，只重筛线段与三角形索引，复用填充顶点。
+    if (!this.lineScratch || this.lineScratch.length < totalSegFloats) {
+      this.lineScratch = new Float32Array(totalSegFloats);
+    }
+    const segData = this.lineScratch;
+    const regionSegs = new Map();
     let sp = 0;
     for (let k = 0; k < idxs.length; k++) {
-      const rm = parts[k];
-      if (rm.verts.length) {
-        fillData.set(rm.verts, vp);
-        vp += rm.verts.length;
+      const segs = parts[k].segs;
+      const start = sp;
+      if (clipGeometry) {
+        const [x0, y0, x1, y1] = buildRect;
+        for (let i = 0; i < segs.length; i += 4) {
+          const ax = segs[i], ay = segs[i + 1], bx = segs[i + 2], by = segs[i + 3];
+          // 只剔除两个端点都在同一侧的线段，保留穿过视口的长线。
+          if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) ||
+              (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+          segData[sp++] = ax;
+          segData[sp++] = ay;
+          segData[sp++] = bx;
+          segData[sp++] = by;
+        }
+      } else {
+        segData.set(segs, sp);
+        sp += segs.length;
       }
-      if (rm.segs.length) {
-        const segStart = sp / 4;
-        segData.set(rm.segs, sp);
-        sp += rm.segs.length;
-        regionSegs.set(ds.idOffset + idxs[k], [segStart, rm.segs.length / 4]);
-      }
+      if (sp > start) regionSegs.set(ds.idOffset + idxs[k], [start / 4, (sp - start) / 4]);
     }
 
     let mesh = existing;
@@ -902,20 +955,65 @@ export class MapRenderer {
     }
     if (!mesh.vertexBuffer) {
       mesh.vertexBuffer = gl.createBuffer();
+      mesh.indexBuffer = gl.createBuffer();
       mesh.lineBuffer = gl.createBuffer();
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, fillData, gl.DYNAMIC_DRAW);
-    mesh.vertexCount = fillData.length / 3;
+    if (!sameFill) {
+      const fillData = new Float32Array(totalVertFloats);
+      let vp = 0;
+      for (const rm of parts) {
+        fillData.set(rm.verts, vp);
+        vp += rm.verts.length;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertexBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, fillData, gl.DYNAMIC_DRAW);
+    }
 
+    // 每个顶点用四位记录它落在矩形的哪几侧。三个顶点同侧才剔除，
+    // 即使整个视口都在某个大三角形内，也不会产生空洞。
+    if (!this.indexScratch || this.indexScratch.length < totalIndices) {
+      this.indexScratch = new Uint32Array(totalIndices);
+    }
+    const indexData = this.indexScratch;
+    let ip = 0, base = 0;
+    for (const { verts, indices } of parts) {
+      if (clipGeometry) {
+        const [x0, y0, x1, y1] = buildRect;
+        if (!this.sideScratch || this.sideScratch.length < verts.length / 3) {
+          this.sideScratch = new Uint8Array(verts.length / 3);
+        }
+        const sides = this.sideScratch;
+        for (let i = 0, j = 0; i < verts.length; i += 3, j++) {
+          const x = verts[i], y = verts[i + 1];
+          sides[j] = (x < x0 ? 1 : x > x1 ? 2 : 0) | (y < y0 ? 4 : y > y1 ? 8 : 0);
+        }
+        for (let i = 0; i < indices.length; i += 3) {
+          const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+          if (sides[a] & sides[b] & sides[c]) continue;
+          indexData[ip++] = base + a;
+          indexData[ip++] = base + b;
+          indexData[ip++] = base + c;
+        }
+      } else {
+        for (const index of indices) indexData[ip++] = base + index;
+      }
+      base += verts.length / 3;
+    }
+    if (!mesh.fillVao) mesh.fillVao = gl.createVertexArray();
+    gl.bindVertexArray(mesh.fillVao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indexData.subarray(0, ip), gl.DYNAMIC_DRAW);
+    gl.bindVertexArray(null);
+    mesh.indexCount = ip;
+    mesh.clipped = clipGeometry;
     mesh.regionSegs = regionSegs;
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, segData, gl.DYNAMIC_DRAW);
-    mesh.segmentCount = segData.length / 4;
+    gl.bufferData(gl.ARRAY_BUFFER, segData.subarray(0, sp), gl.DYNAMIC_DRAW);
+    mesh.segmentCount = sp / 4;
+    mesh.display = display;
     mesh.meshKey = meshKey;
 
-    if (!mesh.fillVao) {
-      mesh.fillVao = gl.createVertexArray();
+    if (!mesh.lineVao) {
       gl.bindVertexArray(mesh.fillVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertexBuffer);
       gl.enableVertexAttribArray(0);
@@ -941,35 +1039,21 @@ export class MapRenderer {
     }
   }
 
-  /** 取一条环（按容差抽样后）的坐标数组，结果缓存 */
+  // 外层已按区域和缩放档缓存网格，无需重复缓存中间坐标数组。
   ringPoints(display, ringIndex, tol) {
-    const bucket = tol > 1e-6 ? Math.round(Math.log2(Math.max(tol, 1e-9)) * 2) : 999;
-    const key = ringIndex * 2048 + (bucket + 64);
-    if (!display.ringCache) display.ringCache = new Map();
-    const cache = display.ringCache;
-    let pts = cache.get(key);
-    if (pts) return pts;
     const { ringPointStart, lon, lat } = display.geo;
-    const ps = ringPointStart[ringIndex];
-    const pe = ringPointStart[ringIndex + 1];
-    const count = pe - ps;
+    const start = ringPointStart[ringIndex];
+    const count = ringPointStart[ringIndex + 1] - start;
     if (count < 3) return null;
-    if (bucket === 999 || count < 8) {
-      pts = new Array(count * 2);
-      for (let i = 0; i < count; i++) {
-        pts[i * 2] = lon[ps + i];
-        pts[i * 2 + 1] = lat[ps + i];
-      }
-    } else {
-      const arr = new Array(count * 2);
-      for (let i = 0; i < count; i++) {
-        arr[i * 2] = lon[ps + i];
-        arr[i * 2 + 1] = lat[ps + i];
-      }
-      pts = simplify(arr, tol);
+    if (tol > 1e-6 && count >= 8) {
+      const pts = simplify(lon, lat, start, count, tol);
+      if (pts) return pts;
     }
-    if (cache.size > 60000) cache.clear();
-    cache.set(key, pts);
+    const pts = new Array(count * 2);
+    for (let i = 0; i < count; i++) {
+      pts[i * 2] = lon[start + i];
+      pts[i * 2 + 1] = lat[start + i];
+    }
     return pts;
   }
 
@@ -980,6 +1064,10 @@ export class MapRenderer {
     this.gcjProfile = gcjProfile || 'none';
     if (this.tileSource === template) return;
     this.tileSource = template;
+    for (const mesh of this.tileMeshCache.values()) {
+      this.gl.deleteBuffer(mesh.vbo);
+      this.gl.deleteBuffer(mesh.ibo);
+    }
     this.tileMeshCache.clear();
     for (const t of this.tiles.values()) {
       if (t.tex) this.gl.deleteTexture(t.tex);
@@ -987,15 +1075,14 @@ export class MapRenderer {
     this.tiles.clear();
   }
 
-  tileZoom(view) {
-    const z = Math.floor(Math.log2(Math.max(view.scale, 1e-6) * 360 / 256));
-    return Math.max(1, Math.min(17, z + 1));
-  }
-
   ensureTile(z, x, y) {
     const key = `${z}/${x}/${y}`;
     let tile = this.tiles.get(key);
-    if (tile) return tile;
+    if (tile) {
+      this.tiles.delete(key);
+      this.tiles.set(key, tile);
+      return tile;
+    }
     tile = { tex: null, ready: false, failed: false };
     this.tiles.set(key, tile);
     const gl = this.gl;
@@ -1008,6 +1095,7 @@ export class MapRenderer {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (this.tiles.get(key) !== tile) return;
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -1019,18 +1107,26 @@ export class MapRenderer {
       tile.ready = true;
       this.onTileLoaded?.();
     };
-    img.onerror = () => { tile.failed = true; this.onTileFailed?.(); };
+    img.onerror = () => {
+      if (this.tiles.get(key) !== tile) return;
+      tile.failed = true;
+      this.onTileFailed?.();
+    };
     img.src = url;
     return tile;
   }
 
   tileMesh(z, x, y, view) {
-    const subdivisions = view.proj === 'mercator' || view.proj === 'equirect'
-      ? 1
-      : Math.max(1, Math.min(10, Math.round(360 / Math.pow(2, z) / 1.5)));
+    // 低层级瓦片跨度大，按墨卡托 UV 反算每行纬度，避免球面边缘出现大折线。
+    const subdivisions = view.proj === 'mercator' ? 1
+      : Math.max(1, Math.min(96, Math.ceil(360 / (2 ** z) / 1.5)));
     const key = `${z}/${x}/${y}|${view.proj}|${subdivisions}`;
     let mesh = this.tileMeshCache.get(key);
-    if (mesh) return mesh;
+    if (mesh) {
+      this.tileMeshCache.delete(key);
+      this.tileMeshCache.set(key, mesh);
+      return mesh;
+    }
     const n = subdivisions;
     const lon0 = (x / Math.pow(2, z)) * 360 - 180;
     const lon1 = ((x + 1) / Math.pow(2, z)) * 360 - 180;
@@ -1038,15 +1134,14 @@ export class MapRenderer {
       const v = Math.PI - (2 * Math.PI * ty) / Math.pow(2, z);
       return (Math.atan(Math.sinh(v)) * 180) / Math.PI;
     };
-    const lat0 = latOf(y);
-    const lat1 = latOf(y + 1);
     const verts = [];
     const idx = [];
     for (let j = 0; j <= n; j++) {
+      const v = j / n;
+      const lat = latOf(y + v);
       for (let i = 0; i <= n; i++) {
         const u = i / n;
-        const v = j / n;
-        verts.push(lon0 + (lon1 - lon0) * u, lat0 + (lat1 - lat0) * v, u, v);
+        verts.push(lon0 + (lon1 - lon0) * u, lat, u, v);
       }
     }
     for (let j = 0; j < n; j++) {
@@ -1073,8 +1168,9 @@ export class MapRenderer {
   drawTiles(view) {
     if (!this.tileSource) return;
     const gl = this.gl;
-    const z = this.tileZoom(view);
-    const nTiles = Math.pow(2, z);
+    const range = tileRange(view);
+    if (!range) return;
+    const { z, n, x0, x1, y0, y1 } = range;
     const prog = this.tileProg;
     gl.useProgram(prog.program);
     this.applyCommonUniforms(prog, view);
@@ -1082,64 +1178,46 @@ export class MapRenderer {
     gl.uniform1i(prog.uniforms.uTex, 0);
     gl.activeTexture(gl.TEXTURE0);
 
-    // 统一换算成「经纬度可见范围」，再据此挑瓦片
-    let lon0, lon1, lat0, lat1;
-    if (view.proj === 'globe') {
-      const spanLat = Math.max(25, Math.min(80, 90 - Math.abs(view.centerLat) * 0.5));
-      const spanLon = Math.max(25, Math.min(180, 100 / Math.max(0.2, Math.cos((view.centerLat * Math.PI) / 180))));
-      lon0 = view.centerLon - spanLon;
-      lon1 = view.centerLon + spanLon;
-      lat0 = Math.max(-85, view.centerLat - spanLat);
-      lat1 = Math.min(85, view.centerLat + spanLat);
-    } else {
-      const rect = this.viewRect(view);
-      const a = fromWorld(view.proj, rect[0], rect[1]);
-      const b = fromWorld(view.proj, rect[2], rect[3]);
-      lon0 = Math.min(a[0], b[0]);
-      lon1 = Math.max(a[0], b[0]);
-      lat0 = Math.min(a[1], b[1]);
-      lat1 = Math.max(a[1], b[1]);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const col = ((x % n) + n) % n;
+        let tile = this.ensureTile(z, col, y);
+        // 新层级加载时复用已缓存的父瓦片对应区域，不额外发请求。
+        let factor = 1;
+        for (let parent = z - 1; !tile?.ready && parent >= 1; parent--) {
+          factor *= 2;
+          tile = this.tiles.get(`${parent}/${Math.floor(col / factor)}/${Math.floor(y / factor)}`);
+        }
+        if (!tile?.ready) continue;
+        gl.uniform3f(prog.uniforms.uTileUV, (col % factor) / factor, (y % factor) / factor, 1 / factor);
+        const mesh = this.tileMesh(z, view.proj === 'globe' ? col : x, y, view);
+        gl.bindTexture(gl.TEXTURE_2D, tile.tex);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+        gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+      }
     }
-    lat0 = Math.max(-MAX_MERC_LAT, lat0);
-    lat1 = Math.min(MAX_MERC_LAT, lat1);
-    lon0 = Math.max(-180, lon0);
-    lon1 = Math.min(180, lon1);
-    if (!(lon1 > lon0) || !(lat1 > lat0)) return;
-
-    const tx0 = Math.floor(((lon0 + 180) / 360) * nTiles);
-    const tx1 = Math.floor(((lon1 + 180) / 360) * nTiles);
-    const tLat = (lat) => ((180 - mercY(lat)) / 360) * nTiles;
-    const ty0 = Math.floor(tLat(lat1));
-    const ty1 = Math.floor(tLat(lat0));
-    const list = [];
-    for (let ty = Math.max(0, ty0); ty <= Math.min(nTiles - 1, ty1); ty++) {
-      for (let tx = Math.max(0, tx0); tx <= Math.min(nTiles - 1, tx1); tx++) list.push([tx, ty]);
+    // 限制长时间平移、旋转产生的显存占用。当前视口的瓦片已移到队尾。
+    while (this.tiles.size > 320) {
+      const [key, tile] = this.tiles.entries().next().value;
+      if (tile.tex) gl.deleteTexture(tile.tex);
+      this.tiles.delete(key);
     }
-    if (list.length > 320) list = list.slice(0, 320);
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    for (const [tx, ty] of list) {
-      const tile = this.ensureTile(z, tx, ty);
-      if (!tile.ready || !tile.tex) continue;
-      const wrap = tx < 0 ? 0 : tx;
-      const mesh = this.tileMesh(z, Math.max(0, Math.min(nTiles - 1, wrap)), ty, view);
-      gl.bindTexture(gl.TEXTURE_2D, tile.tex);
-      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
-      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+    while (this.tileMeshCache.size > 320) {
+      const [key, mesh] = this.tileMeshCache.entries().next().value;
+      gl.deleteBuffer(mesh.vbo);
+      gl.deleteBuffer(mesh.ibo);
+      this.tileMeshCache.delete(key);
     }
   }
 
   // ------------------------------------------------------------------
   draw(view, opts = {}) {
     const gl = this.gl;
-    // 拖动/缩放过程中不重建网格（一次重建要几十到几百毫秒，正是卡顿的来源）：
-    // 预构建范围留了 60% 余量，短距离拖动够用；只有在视野完全跑出已建范围时才强制重建。
     if (this.contextLost) return;
     if (this.shouldRebuild(view)) this.rebuild(view);
 
@@ -1157,10 +1235,9 @@ export class MapRenderer {
       gl.uniform2fv(prog.uniforms.uViewport, [this.canvas.width, this.canvas.height]);
       gl.uniform1f(prog.uniforms.uRadius, view.radius * this.dpr);
       gl.uniform4fv(prog.uniforms.uColor, opts.ocean || [0.87, 0.92, 0.97, 1]);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.diskBuf);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(this.diskVao);
       gl.drawArrays(gl.TRIANGLES, 0, 128 * 3);
+      gl.bindVertexArray(null);
     }
 
     this.drawTiles(view);
@@ -1178,10 +1255,10 @@ export class MapRenderer {
 
     for (const ds of this.datasets) {
       const mesh = this.meshes.get(ds.id);
-      if (!ds.visible || !mesh || !mesh.vertexCount) continue;
+      if (!ds.visible || !mesh || !mesh.indexCount) continue;
       if (fp.uniforms.uGcjMode) gl.uniform1i(fp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
       gl.bindVertexArray(mesh.fillVao);
-      gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
+      gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
     }
     gl.bindVertexArray(null);
 
@@ -1264,17 +1341,17 @@ export class MapRenderer {
       gl.uniform4fv(pp.uniforms.uColor, [base[0], base[1], base[2], (base[3] ?? 1) * alpha]);
       gl.uniform4fv(pp.uniforms.uDiffColor, [diff[0], diff[1], diff[2], (diff[3] ?? 1) * alpha]);
 
-      // 视野内可见点数：放大后点数很少，直接用全量；缩得很小才用粗档
-      let fullStart = 0;
-      let fullCount = this.pointCount;
-      if (this.pointsLat && view.proj !== 'globe' && view.pickLat) {
-        const range = view.pickLat();
-        if (range) {
-          fullStart = lowerBound(this.pointsLat, range[0]);
-          fullCount = lowerBound(this.pointsLat, range[1]) - fullStart;
-        }
+      // pack_points 按纬度升序存储。屏幕外多留一个点径及 GCJ 偏移量。
+      let start = 0, end = this.pointCount;
+      if (view.proj !== 'globe') {
+        const margin = Math.max(this.options.pointSize, this.options.diffSize ?? this.options.pointSize * 1.8) * grow;
+        const half = (this.height / 2 + margin) / view.scale;
+        const lo = fromWorld(view.proj, 0, view.center[1] - half)[1];
+        const hi = fromWorld(view.proj, 0, view.center[1] + half)[1];
+        const pad = pointsGcjMode(this.gcjProfile) ? 0.02 : 0.0002;
+        if (lo > -MAX_MERC_LAT) start = lowerBound(this.pointsLat, lo - pad);
+        if (hi < MAX_MERC_LAT) end = lowerBound(this.pointsLat, hi + pad);
       }
-      // 拖动时按缩放级别选档：z>10（城市级）用全量，5~10 用 1/32，z<5 用 1/128
       const lods = this.lods;
       let lod = lods[0];
       if (this.options.lowDetail) {
@@ -1301,11 +1378,10 @@ export class MapRenderer {
       gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 9999);
       gl.uniform1f(pp.uniforms.uDiff, this.pointDiff ? 1 : 0);
       gl.bindVertexArray(this.lodVaos.get(vaoKey));
-      if (lod.stride === 1) {
-        if (fullCount > 0) gl.drawArrays(gl.POINTS, fullStart, fullCount);
-      } else if (lod.count > 0) {
-        gl.drawArrays(gl.POINTS, 0, lod.count);
-      }
+      // 各档均从原数组下标 0 开始抽样，裁剪时保持采样相位和日期一致。
+      const first = Math.ceil(start / lod.stride);
+      const count = Math.ceil(end / lod.stride) - first;
+      if (count > 0) gl.drawArrays(gl.POINTS, first, count);
       gl.bindVertexArray(null);
     }
 

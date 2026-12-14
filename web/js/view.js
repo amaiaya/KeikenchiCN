@@ -35,18 +35,6 @@ export class View {
     return toWorld(this.proj, this.centerLon, this.centerLat);
   }
 
-  /** 视野覆盖的纬度区间（带余量），用来只画可见范围内的轨迹点 */
-  pickLat() {
-    if (this.proj === 'globe') return null;
-    const top = screenToLonLat(this.view, this.width / 2, 0);
-    const bottom = screenToLonLat(this.view, this.width / 2, this.height);
-    if (!top || !bottom) return null;
-    const lo = Math.min(top[1], bottom[1]);
-    const hi = Math.max(top[1], bottom[1]);
-    const pad = Math.max(0.5, (hi - lo) * 0.3);
-    return [lo - pad, hi + pad];
-  }
-
   get view() {
     return {
       proj: this.proj,
@@ -64,7 +52,6 @@ export class View {
   setSize(w, h) {
     this.width = w;
     this.height = h;
-    this.updateZoomLimits();
     this.applyZoom();
   }
 
@@ -72,8 +59,15 @@ export class View {
   updateZoomLimits() {
     const w = Math.max(1, this.width);
     const h = Math.max(1, this.height);
-    // 等距/墨卡托下世界宽 360、高约 180：取能同时容纳两者的比例，再放松一点点
-    this.minZoom = Math.log2(Math.min(w / 360, h / 190)) - 0.1;
+    // 开底图时让圆柱投影的纵向范围留在瓦片内，横向最多显示一圈。
+    if (this.proj === 'globe') {
+      this.minZoom = Math.log2(Math.min(w, h) / 360);
+    } else if (this.basemap && (this.proj === 'mercator' || this.proj === 'equirect')) {
+      const span = this.proj === 'mercator' ? 360 : 2 * MAX_MERC_LAT;
+      this.minZoom = Math.log2(Math.max(w / 360, h / span));
+    } else {
+      this.minZoom = Math.log2(Math.min(w / 360, h / 190)) - 0.1;
+    }
     this.maxZoom = 18;
   }
 
@@ -81,9 +75,9 @@ export class View {
     if (proj === this.proj) return;
     const prev = this.proj;
     this.proj = proj;
+    this.updateZoomLimits();
     if (proj === 'globe') {
-      this.zoom = Math.log2(Math.min(this.width, this.height) / 2 / 180) + 0.2;
-      this.rot = globeMatrix(this.centerLon, this.centerLat);
+      this.zoom = this.minZoom;
     } else if (prev === 'globe') {
       this.zoom = Math.log2(this.width / 360) + 0.4;
     }
@@ -91,9 +85,22 @@ export class View {
     this.emit();
   }
 
+  // 圆柱投影横向可循环，纵向限制在瓦片源实际覆盖的纬度内。
+  constrainBasemap() {
+    if (!this.basemap || (this.proj !== 'mercator' && this.proj !== 'equirect')) return;
+    const merc = this.proj === 'mercator';
+    const limit = Math.max(0, (merc ? 180 : MAX_MERC_LAT) - this.height / (2 * this.scale));
+    const y = merc ? mercY(this.centerLat) : this.centerLat;
+    const clamped = Math.max(-limit, Math.min(limit, y));
+    this.centerLat = merc ? mercYInv(clamped) : clamped;
+    this.centerLon = ((this.centerLon + 180) % 360 + 360) % 360 - 180;
+  }
+
   applyZoom() {
+    this.updateZoomLimits();
     this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.zoom));
     this.scale = Math.pow(2, this.zoom);
+    this.constrainBasemap();
     if (this.proj === 'globe') {
       this.radius = this.scale * 180 * 0.95;
       this.rot = globeMatrix(this.centerLon, this.centerLat);
@@ -107,8 +114,8 @@ export class View {
       this.applyZoom();
       const after = screenToLonLat(this.view, px, py);
       if (before && after) {
-        this.centerLon += before[0] - after[0];
-        this.centerLat += before[1] - after[1];
+        this.centerLon = ((this.centerLon + before[0] - after[0] + 540) % 360 + 360) % 360 - 180;
+        this.centerLat = Math.max(-88, Math.min(88, this.centerLat + before[1] - after[1]));
         this.applyZoom();
       }
       this.emit();
@@ -129,11 +136,12 @@ export class View {
     this.emit();
   }
 
-  setCenterWorld(x, y) {
+  setCenterWorld(x, y, constrain = true) {
     const [lon, lat] = fromWorld(this.proj, x, y);
     this.centerLon = lon;
     const limit = 89;
     this.centerLat = Math.max(-limit, Math.min(limit, lat));
+    if (constrain) this.constrainBasemap();
   }
 
   panBy(dxPx, dyPx) {
@@ -162,8 +170,8 @@ export class View {
     const sx = this.width / w;
     const sy = this.height / h;
     const scale = Math.min(sx, sy) / padding;
-    this.setCenterWorld((x0 + x1) / 2, (y0 + y1) / 2);
     this.zoom = Math.log2(scale);
+    this.setCenterWorld((x0 + x1) / 2, (y0 + y1) / 2, false);
     this.applyZoom();
     this.emit();
   }
@@ -372,15 +380,17 @@ export class LabelLayer {
       }
     }
     items.sort((a, b) => b.w - a.w);
-    const keep = items.slice(0, maxLabels);
-    const html = keep.map((it) => {
+    const count = Math.min(items.length, maxLabels);
+    while (container.childElementCount > count) container.lastElementChild.remove();
+    for (let i = 0; i < count; i++) {
+      const it = items[i];
+      let span = container.children[i];
+      if (!span) span = container.appendChild(document.createElement('span'));
       const cls = it.label < 5 ? `lbl-${it.label}` : 'lbl-none';
-      return `<span class="maplabel ${cls}" style="left:${it.x.toFixed(1)}px;top:${it.y.toFixed(1)}px">${escapeHtml(it.text)}</span>`;
-    }).join('');
-    container.innerHTML = html;
+      if (span.className !== `maplabel ${cls}`) span.className = `maplabel ${cls}`;
+      if (span.textContent !== it.text) span.textContent = it.text;
+      span.style.left = `${it.x.toFixed(1)}px`;
+      span.style.top = `${it.y.toFixed(1)}px`;
+    }
   }
-}
-
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
