@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from functools import lru_cache
 import json
 import shutil
 import threading
@@ -34,7 +35,7 @@ DATA_DIR = WEB / "data"
 OVERLAY_DIR = DATA_DIR / "overlay"
 # anitabi 圣地巡礼点位：主域的全量文件（官方 API 目前被 Cloudflare 拦，主域这份可用）
 ANITABI_URL = "https://www.anitabi.cn/d/g.json?d=0"
-OVERLAY_TTL = 6 * 3600      # 缓存半天，过期后自动重抓
+OVERLAY_TTL = 6 * 3600      # 缓存六小时，过期后自动重抓
 
 LABEL_ORDER = ["lived", "stayed", "visited", "alighted", "passed"]
 LABEL_CN = ["住居", "宿泊", "訪問", "接地", "通過"]
@@ -242,7 +243,17 @@ def update_total_level(days):
 
 
 # ---------------------------------------------------------------------------
+# 同一份文件只允许一个下载者；不同分组可以并行。
+_OVERLAY_LOCKS = [threading.Lock() for _ in range(16)]
+_CATALOG_LOCK = threading.Lock()
+
+
 def fetch_anitabi(force: bool = False) -> bytes:
+    with _CATALOG_LOCK:
+        return _fetch_anitabi(force)
+
+
+def _fetch_anitabi(force: bool) -> bytes:
     """抓 anitabi 的全量点位文件，落盘缓存；主域不稳定时先用缓存顶着。"""
     OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
     cache = OVERLAY_DIR / "anitabi.json"
@@ -254,9 +265,9 @@ def fetch_anitabi(force: bool = False) -> bytes:
         "Referer": "https://www.anitabi.cn/",
     })
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=12) as r:
             raw = r.read()
-        if not raw.startswith(b"["):
+        if not isinstance(json.loads(raw), list):
             raise ValueError("返回内容不是 JSON 数组")
         tmp = cache.with_suffix(".tmp")
         tmp.write_bytes(raw)
@@ -272,12 +283,30 @@ ANITABI_GROUP_URL = "https://www.anitabi.cn/d/g{g}.json?d=0"
 ANITABI_GROUP_SIZE = 250      # 主域按 250 部作品一组切分
 
 
-def fetch_anitabi_group(group: int) -> list:
+@lru_cache(maxsize=1)
+def _work_groups(raw: bytes) -> dict:
+    bulk = json.loads(raw)
+    works = bulk[0] if bulk and bulk[0] and isinstance(bulk[0][0], list) else bulk
+    return {w[0]: i // ANITABI_GROUP_SIZE for i, w in enumerate(works) if w}
+
+
+@lru_cache(maxsize=3)
+def _group_index(path: Path, modified: int) -> dict:
+    # 文件被原子替换后 mtime 改变，旧索引自动失效。
+    return {w[0]: w for w in json.loads(path.read_bytes()) if w}
+
+
+def fetch_anitabi_group(group: int) -> dict:
+    with _OVERLAY_LOCKS[group % len(_OVERLAY_LOCKS)]:
+        return _fetch_anitabi_group(group)
+
+
+def _fetch_anitabi_group(group: int) -> dict:
     """抓某一份分组文件（含点位名称、集数、截图路径），带磁盘缓存。"""
     OVERLAY_DIR.mkdir(parents=True, exist_ok=True)
     cache = OVERLAY_DIR / f"anitabi_g{int(group)}.json"
     if cache.exists() and (time.time() - cache.stat().st_mtime) < OVERLAY_TTL:
-        return json.loads(cache.read_bytes())
+        return _group_index(cache, cache.stat().st_mtime_ns)
     url = ANITABI_GROUP_URL.format(g=int(group))
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -285,29 +314,39 @@ def fetch_anitabi_group(group: int) -> list:
         "Referer": "https://www.anitabi.cn/",
     })
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=12) as r:
             raw = r.read()
         data = json.loads(raw)
+        if not isinstance(data, list) or not data:
+            raise ValueError("分组文件为空或格式异常")
         tmp = cache.with_suffix(".tmp")
         tmp.write_bytes(raw)
         tmp.replace(cache)
-        return data
+        return _group_index(cache, cache.stat().st_mtime_ns)
     except Exception:
         if cache.exists():
-            return json.loads(cache.read_bytes())
+            return _group_index(cache, cache.stat().st_mtime_ns)
         raise
 
 
 def anitabi_work_detail(work_id: int) -> dict:
     """按作品 id 取点位详情；分组是按 250 部一段切的，所以先定位组号。"""
-    bulk = json.loads(fetch_anitabi())
-    works = bulk[0] if isinstance(bulk, list) and bulk and isinstance(bulk[0], list) else bulk
-    idx = next((i for i, w in enumerate(works) if w and w[0] == work_id), None)
-    if idx is None:
+    groups = _work_groups(fetch_anitabi())
+    if work_id not in groups:
         raise KeyError(f"找不到作品 {work_id}")
-    group = idx // ANITABI_GROUP_SIZE
-    data = fetch_anitabi_group(group)
-    work = next((w for w in data if w and w[0] == work_id), None)
+    group = groups[work_id]
+    work = fetch_anitabi_group(group).get(work_id)
+    # 总表和分组可能在不同时间更新。只查相邻组，避免一次点击下载全部作品。
+    if work is None:
+        for nearby in (group - 1, group + 1):
+            if not 0 <= nearby <= max(groups.values()):
+                continue
+            try:
+                work = fetch_anitabi_group(nearby).get(work_id)
+            except (OSError, ValueError):
+                continue
+            if work is not None:
+                break
     if work is None:
         raise KeyError(f"分组 {group} 里没有作品 {work_id}")
     points = {}

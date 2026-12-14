@@ -124,37 +124,32 @@ void main() {
   outColor = mix(uColor, uDiffColor, vNew * uDiff);
 }`;
 
-// 叠加层（圣地巡礼点位）：每个点自带颜色，按作品主色画
-const OVERLAY_VS = /* glsl */ `#version 300 es
+// 与点选共用 CSS 像素坐标，避免高倍率下大经纬度转 float 后偏移。
+const PILGRIMAGE_VS = /* glsl */ `#version 300 es
 precision highp float;
-in vec2 aLonLat;
-in vec3 aColor;
+layout(location=0) in vec2 aPosition;
+layout(location=1) in vec3 aColor;
+uniform vec2 uScreen;
 uniform float uSize;
 out vec3 vColor;
-out float vFacing;
-${GLSL_PROJECT}
 void main() {
-  float facing;
-  gl_Position = projectPoint(aLonLat, facing);
-  vFacing = facing;
-  vColor = aColor;
+  vec2 pos = 2.0 * aPosition / uScreen - 1.0;
+  gl_Position = vec4(pos.x, -pos.y, 0.0, 1.0);
   gl_PointSize = uSize;
+  vColor = aColor;
 }`;
 
-const OVERLAY_FS = /* glsl */ `#version 300 es
+const PILGRIMAGE_FS = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 vColor;
-in float vFacing;
+uniform float uSize;
 out vec4 outColor;
 void main() {
-  if (vFacing < 0.0) discard;
-  vec2 d = gl_PointCoord - vec2(0.5);
-  float r = length(d);
+  float r = length(gl_PointCoord - 0.5);
   if (r > 0.5) discard;
-  // 边缘提亮一圈，密集时也能分清单个点
-  float edge = smoothstep(0.32, 0.5, r);
-  vec3 c = mix(vColor, vec3(1.0), edge * 0.65);
-  outColor = vec4(c, 1.0);
+  float rim = smoothstep(0.32, 0.46, r) * smoothstep(3.0, 8.0, uSize);
+  float alpha = 1.0 - smoothstep(0.5 - min(0.15, 0.7 / uSize), 0.5, r);
+  outColor = vec4(mix(vColor, vec3(1.0), rim * 0.85), alpha);
 }`;
 
 const TILE_VS = /* glsl */ `#version 300 es
@@ -305,9 +300,9 @@ export class MapRenderer {
     this.fillProg = program(gl, FILL_VS, FILL_FS);
     this.lineProg = program(gl, LINE_VS, LINE_FS);
     this.pointProg = program(gl, POINT_VS, POINT_FS);
-    this.overlayProg = program(gl, OVERLAY_VS, OVERLAY_FS);
     this.tileProg = program(gl, TILE_VS, TILE_FS);
     this.diskProg = program(gl, DISK_VS, DISK_FS);
+    this.pilgrimage = null;
 
     this.quadBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
@@ -360,7 +355,6 @@ export class MapRenderer {
     this.points = null;
     this.pointsBuffer = null;
     this.pointCount = 0;
-    this.overlay = null;        // 叠加层点位：{count, buffer, vao}
 
     this.regionTex = null;
     this.regionTexW = 1024;
@@ -501,31 +495,34 @@ export class MapRenderer {
     this.onRestored?.();
   }
 
-  /** 设置叠加层点位：points = {count, data: Float32Array(count*5)}，顺序 [lon, lat, r, g, b] */
-  setOverlayPoints(points) {
+  drawPilgrimage(vertices, count, diameter, changed) {
+    if (this.contextLost || !count) return;
     const gl = this.gl;
-    if (this.overlay) {
-      if (this.overlay.buffer) gl.deleteBuffer(this.overlay.buffer);
-      if (this.overlay.vao) gl.deleteVertexArray(this.overlay.vao);
-      this.overlay = null;
+    if (!this.pilgrimage) {
+      const shader = program(gl, PILGRIMAGE_VS, PILGRIMAGE_FS);
+      const vao = gl.createVertexArray();
+      const buffer = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, vertices.byteLength, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+      this.pilgrimage = { shader, vao, buffer };
+      changed = true;
     }
-    if (!points || !points.count) {
-      this.needsRender = true;
-      return;
+    const { shader, vao, buffer } = this.pilgrimage;
+    if (changed) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices, 0, count * 5);
     }
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, points.data, gl.STATIC_DRAW);
-    const vao = gl.createVertexArray();
+    gl.useProgram(shader.program);
+    gl.uniform2f(shader.uniforms.uScreen, this.width, this.height);
+    gl.uniform1f(shader.uniforms.uSize, Math.max(1.5, diameter * this.dpr));
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+    gl.drawArrays(gl.POINTS, 0, count);
     gl.bindVertexArray(null);
-    this.overlay = { count: points.count, buffer, vao };
-    this.needsRender = true;
   }
 
   setPoints(points, firstSeen = null) {
@@ -1382,21 +1379,6 @@ export class MapRenderer {
       const first = Math.ceil(start / lod.stride);
       const count = Math.ceil(end / lod.stride) - first;
       if (count > 0) gl.drawArrays(gl.POINTS, first, count);
-      gl.bindVertexArray(null);
-    }
-
-    // 叠加层：圣地巡礼点位（颜色来自作品主色）
-    if (this.overlay && this.overlay.count) {
-      const op = this.overlayProg;
-      gl.useProgram(op.program);
-      this.applyCommonUniforms(op, view);
-      if (op.uniforms.uGcjMode) gl.uniform1i(op.uniforms.uGcjMode, pointsGcjMode(this.gcjProfile));
-      // 缩得很小时点略小，放大后保持固定大小，避免糊成一片
-      const z = Math.log2(Math.max(view.scale, 1e-6));
-      const grow = z < 4 ? 0.8 : z < 8 ? 1.05 : 1.3;
-      gl.uniform1f(op.uniforms.uSize, 9.0 * grow * this.dpr);
-      gl.bindVertexArray(this.overlay.vao);
-      gl.drawArrays(gl.POINTS, 0, this.overlay.count);
       gl.bindVertexArray(null);
     }
   }

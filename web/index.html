@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>世界迷雾 · 世界行政区等级地图</title>
-<link rel="stylesheet" href="css/app.css" />
+<link rel="stylesheet" href="css/app.css?v=1.17" />
 </head>
 <body>
 <div id="app">
@@ -64,7 +64,21 @@
       <section class="section" data-key="overlay">
         <h2>叠加地图 <span class="chev">▾</span></h2>
         <div class="body">
-          <div class="row"><label><input type="checkbox" id="chk-overlay-anitabi"> anitabi 圣地巡礼</label></div>
+          <div class="row"><label><input type="checkbox" id="chk-overlay-anitabi"> Anitabi 圣地巡礼</label></div>
+          <div id="ani-panel" hidden>
+            <div id="ani-status"></div>
+            <button id="ani-retry" class="btn" hidden>重新加载</button>
+            <div id="ani-controls" hidden>
+              <input id="ani-search" type="search" aria-label="搜索巡礼作品" placeholder="作品名、城市或作品 ID" autocomplete="off">
+              <div id="ani-results"></div>
+              <div id="ani-chosen" hidden>
+                <strong id="ani-title"></strong>
+                <div class="ani-nav"><button id="ani-locate" class="btn">定位本作</button><button id="ani-all" class="btn">显示全部</button></div>
+              </div>
+              <label class="ani-size-row">点径 <input id="ani-size" type="range" min="40" max="180" step="10" value="100"><span id="ani-size-label">100%</span></label>
+              每个点按作品主色显示。点击查看详情，重叠处可逐个翻看。关闭叠加后可编辑政区。
+            </div>
+          </div>
           <div class="row" style="font-size:12px;color:var(--muted);line-height:1.6">
             数据来自 <a href="https://anitabi.cn/map" target="_blank" rel="noreferrer">anitabi</a>（CC BY-NC-SA 4.0）
           </div>
@@ -158,9 +172,14 @@
     <div id="map-area">
       <canvas id="map"></canvas>
       <div id="labels"></div>
+      <div id="ani-focus" hidden aria-hidden="true"></div>
       <div id="hovercard"></div>
-      <div id="anicard"><div class="wrap"><img class="img" alt=""><button class="x" id="anicard-close">×</button></div><div class="body"></div></div>
-      <div id="hud" class="hud">v1.16 · @AmaiAya</div>
+      <div id="anicard" role="region" aria-label="巡礼点位">
+        <button class="x" id="anicard-close" aria-label="关闭点位卡片">×</button>
+        <img class="img" alt="" hidden>
+        <div class="body"></div>
+      </div>
+      <div id="hud" class="hud">v1.17 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -232,6 +251,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js?v=1.16"></script>
+<script type="module" src="js/app.js?v=1.17"></script>
 </body>
 </html>
