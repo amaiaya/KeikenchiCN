@@ -1,11 +1,13 @@
 # 历史回溯
 
+本目录用于早期数据的离线恢复。日常新增请用[主站「导入 FWSS」](../web/README.md)。旧回溯脚本只补原回溯列表中缺失的记录，不重写已有标签。
+
 把网页时间轴上 20260614 之前的空白补上：从共享目录里的 FWSS 快照回溯出更早的时间节点，
 生成每个节点的「经过区县 CSV」和「标签 JSON」，并给网页提供「某个点最早出现在哪一期」的掩码，
 让切换节点时轨迹点也跟着回退。
 
-数据来源是本机 AList（OpenList）上挂的坚果云共享目录 `坚果云/Fog of World/Databases`，
-以 **Primary.fwdb** 和 **land-sea.fwdb** 为准（`ALL.fwdb` 不是全量库，忽略）。
+历史回溯使用本机 OpenList 上的坚果云共享目录 `坚果云/Fog of World/Databases`，按 `nodes.py` 中的旧记录读取 **Primary.fwdb** 和 **land-sea.fwdb**。
+日常[查找最新 FWSS](../web/README.md#查找最新-fwss) 只查询 **land-sea.fwdb** 最新月份中的最新快照。
 
 ## 目录
 
@@ -75,7 +77,7 @@ python3 backfill_history/check_monotone.py --fix  # 把缺失的区域按前一�
 1. 以**原本就存在、手工维护**的那几期（20260614 / 20260714 / 20260728 / 20260919 / 20261009 / 20261116）
    中「比目标日期早的最近一期」为基准，早期日期都用 20260614；不能拿脚本生成的日期互相继承，
    否则某期少了点就会把标签一路删下去，只保留**该节点确实有轨迹点**的区域；
-2. `add_labels/resolve_full_names.py` 里手工追加的标签比现存快照更古老，**所有节点都保留**，
+2. `backfill_history/legacy_labels.py` 里手工追加的标签比现存快照更古老，**所有节点都保留**，
    不减少也不降级；
 3. 有点但没有显式标签的区域记为「通過」。
 
@@ -84,8 +86,7 @@ python3 backfill_history/check_monotone.py --fix  # 把缺失的区域按前一�
 
 ## 轨迹点
 
-`web/data/points_first.bin.gz`（KZFI 格式）给每个轨迹点一个 u8 —— 它最早出现在第几个节点。
-前端把它作为顶点属性，切节点时只改一个 uniform，不用重新上传缓冲。
+原回溯脚本的首次出现时间可转换为 KZFI v2 区间。使用主站追加快照后，`.timeline/` 中的区间同时记录出现与消失，重建时优先于这里的缓存，不要用旧缓存替换主站轨迹。
 
 ## 隐私
 

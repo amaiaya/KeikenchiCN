@@ -4,15 +4,57 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>世界迷雾 · 世界行政区等级地图</title>
-<link rel="stylesheet" href="css/app.css?v=1.18" />
+<link rel="stylesheet" href="css/app.css?v=1.19" />
 </head>
 <body>
+<dialog id="fwss-dialog" aria-labelledby="fwss-title">
+  <div class="snapshot-head">
+    <h2 id="fwss-title">追加快照</h2>
+    <button class="btn" id="fwss-close" aria-label="关闭">×</button>
+  </div>
+  <div class="snapshot-body">
+    <p id="fwss-help"></p>
+    <div class="snapshot-source">
+      <label>完整快照<input id="fwss-file" type="file" accept=".fwss"></label>
+      <label>节点日期<input id="fwss-day" type="date"></label>
+      <button class="btn primary" id="fwss-preview" disabled>预览变化</button>
+    </div>
+    <p role="status" id="fwss-status"></p>
+    <div id="fwss-review" hidden>
+      <div class="snapshot-stats">
+        <div>世界等级<strong id="fwss-level"></strong></div>
+        <div>本期轨迹点<strong id="fwss-total"></strong></div>
+        <div>新增点<strong id="fwss-added"></strong></div>
+        <div>涉及行政区<strong id="fwss-regions"></strong></div>
+      </div>
+      <p id="fwss-explain"></p>
+      <div class="snapshot-filter">
+        <select id="fwss-filter" aria-label="筛选行政区">
+          <option value="changes">本期变化</option>
+          <option value="new">新增行政区</option>
+          <option value="changed">已有区点位变化</option>
+          <option value="all">全部已到访</option>
+          <option value="edited">本次修改</option>
+        </select>
+        <input type="search" id="fwss-search" placeholder="搜索行政区" aria-label="搜索行政区">
+        <span id="fwss-match"></span>
+      </div>
+      <div id="fwss-list"></div>
+      <p>新到访的行政区默认为「通過」。可以在此升级标签，或加入时间轴后在地图上编辑。</p>
+    </div>
+  </div>
+  <div class="snapshot-actions">
+    <button class="btn" id="fwss-cancel">取消</button>
+    <button class="btn primary" id="fwss-commit" disabled>加入时间轴</button>
+  </div>
+</dialog>
 <div id="app">
   <header>
     <h1>世界迷雾 · 世界行政区等级地图</h1>
     <span class="sub" id="subtitle">加载中…</span>
     <div class="level-badge"><span>世界等级</span><b id="world-level">–</b></div>
     <div class="spacer"></div>
+    <button class="btn" id="btn-fwss">导入 FWSS</button>
     <a class="btn primary" href="studio/" target="_blank" rel="noopener" style="text-decoration:none">轨迹工作区 ↗</a>
     <button class="btn" id="btn-sidebar" title="显示 / 隐藏侧栏">☰ 侧栏</button>
     <label class="hdr-toggle" title="把本节点相对上一节点新增的轨迹点用另一种颜色和尺寸画出来">
@@ -180,7 +222,7 @@
         <img class="img" alt="" hidden>
         <div class="body"></div>
       </div>
-      <div id="hud" class="hud">v1.18 · @AmaiAya</div>
+      <div id="hud" class="hud">v1.19 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -252,6 +294,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js?v=1.18"></script>
+<script type="module" src="js/app.js?v=1.19"></script>
 </body>
 </html>

@@ -42,7 +42,7 @@ function readVarints(bytes, start, count, out) {
       if ((b & 0x80) === 0) break;
       shift += 7;
     }
-    out[i] = (result >>> 1) ^ -(result & 1);
+    out[i] = result % 2 ? -(result + 1) / 2 : result / 2;
   }
   return p;
 }
@@ -108,18 +108,35 @@ export async function loadGeometry(url) {
   return { version, nRegions, nRings, nPoints, regionRingStart, ringPointStart, ringParent, lon, lat, ringBBoxes };
 }
 
-/**
- * 解码「每个点最早出现的节点下标」。KZFI：
- *   magic(4) version(1) n(u32) 然后 n 个 u8
- */
-export async function loadPointFirst(url) {
-  const bytes = await fetchGzip(url);
+/** KZFI v1 为单字节起点，v2 为两个小端 u16（含起点、不含终点）。 */
+export function decodeIntervals(bytes, nodes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (!(bytes[0] === 0x4b && bytes[1] === 0x5a && bytes[2] === 0x46 && bytes[3] === 0x49)) {
-    throw new Error(`${url} 不是合法的分节点掩码`);
-  }
+  const version = bytes[4];
   const n = view.getUint32(5, true);
-  return new Uint8Array(bytes.buffer, bytes.byteOffset + 9, n);
+  if (view.getUint32(0) !== 0x4b5a4649 || ![1, 2].includes(version)
+      || bytes.length !== 9 + n * (version === 1 ? 1 : 4)) {
+    throw Error('无效的轨迹时间索引');
+  }
+  const spans = new Uint16Array(2 * n);
+  const totals = new Int32Array(nodes);
+  for (let i = 0; i < n; i++) {
+    const start = version === 1 ? bytes[9 + i] : view.getUint16(9 + i * 4, true);
+    const end = version === 1 ? 65535 : view.getUint16(11 + i * 4, true);
+    if (start >= nodes || end <= start || (end !== 65535 && end >= nodes)) {
+      throw Error('轨迹时间索引超出日期范围');
+    }
+    spans[2 * i] = start;
+    spans[2 * i + 1] = end;
+    totals[start]++;
+    if (end < nodes) totals[end]--;
+  }
+  for (let i = 1; i < nodes; i++) totals[i] += totals[i - 1];
+  return { spans, totals };
+}
+
+export async function loadIntervals(url, nodes) {
+  const raw = await fetchGzip(url);
+  return decodeIntervals(raw, nodes);
 }
 
 /** 解码轨迹点，返回 { count, lon: Float32Array, lat: Float32Array } */
@@ -131,7 +148,7 @@ export async function loadPoints(url) {
   }
   const n = view.getUint32(5, true);
   const rawLat = new Int32Array(n);
-  const rawLon = new Int32Array(n);
+  const rawLon = new Float64Array(n);
   // 文件里先写经度流、再写纬度流
   const afterLon = readVarints(bytes, 9, n, rawLon);
   readVarints(bytes, afterLon, n, rawLat);

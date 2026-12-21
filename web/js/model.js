@@ -1,12 +1,12 @@
 /**
  * 状态模型：数据集、显式标签、层级汇总、等级计算、编辑。
  *
- * 标签模型与 gen_vis_keikenchi_map.py 一致：
+ * 标签模型与主站保存接口一致：
  *   一个区域的最终标签 = 所有「标签条目」中分词为区域路径子集、且优先级最高的那个；
  *   没有标签但有轨迹点时记为 通過；其余为 未踏。
  * 由此父级自然等于子级中最高的那个，也允许直接给父级打标签（向下生效）。
  */
-import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.15';
+import { computeRegionBBoxes, loadGeometry } from './geo.js?v=1.19';
 import { boundaryGcjMode, gcj2wgs } from './projections.js?v=1.15';
 
 export const LABELS = ['lived', 'stayed', 'visited', 'alighted', 'passed'];
@@ -184,7 +184,7 @@ export class Model {
     return out;
   }
 
-  /** 当前层级下每个显示区域的轨迹点（抽样）计数 */
+  /** 当前层级下每个显示区域的轨迹点计数 */
   displayCounts(ds) {
     const entry = ds.levelCache.get(ds.level);
     if (!entry) return null;
@@ -198,8 +198,8 @@ export class Model {
     return out;
   }
 
-  /** 每 10 个采样点约有 1 个被记录，count 是抽样数 */
-  estimatePoints(n) { return n * 10; }
+  // 旧 CSV 的单位为 10，新快照直接保存全量点数。
+  estimatePoints(n, date = this.date) { return n * (this.dates[date].countUnit ?? 10); }
 
   // ------------------------------------------------------------------
   /** 计算某日期的有效标签（带缓存） */
@@ -380,16 +380,16 @@ export class Model {
     return { world: pack(total), groups };
   }
 
-  /** 某天某个数据集的轨迹点（抽样计数，实际约 ×10） */
+  /** 某天某个数据集的轨迹点 */
   datasetPoints(ds, date) {
     const arr = this.countStore.get(date)?.get(ds.id);
     if (!arr) return 0;
     let sum = 0;
     for (let i = 0; i < arr.length; i++) sum += arr[i];
-    return sum;
+    return this.estimatePoints(sum, date);
   }
 
-  /** 某天所有数据集的轨迹点（抽样计数，实际约 ×10） */
+  /** 某天所有数据集的轨迹点 */
   totalPoints(date) {
     let sum = 0;
     for (const ds of this.datasets) sum += this.datasetPoints(ds, date);
@@ -397,10 +397,10 @@ export class Model {
   }
 
   levelSeries() {
-    return this.availableDates.map((date) => ({
+    return this.availableDates.map((date, i) => ({
       date,
       ...this.computeLevels(date),
-      points: this.totalPoints(date),
+      points: this.trackTotals?.[i] ?? this.totalPoints(date),
       pointsByGroup: Object.fromEntries(
         this.datasets.map((ds) => [ds.name, this.datasetPoints(ds, date)]),
       ),

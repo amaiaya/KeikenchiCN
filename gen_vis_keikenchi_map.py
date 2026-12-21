@@ -296,7 +296,7 @@ def visualize_with_points(admin_regions, points_df=None, show_points=True, sampl
                           point_size=0.5, prefix_name='县级可视化', target_names=None,
                           ignore_names=None, points_within_only=True, fig_width=-1, format='jpg',
                           label_json=None, font_scale=1, hide_never=False, legend_loc='best', projection='m', draw_map=True,
-                          output_csv=None, table_rows=None, name_hint=None):
+                          table_rows=None, name_hint=None):
     # 没有传入轨迹点时，禁用所有与点相关的操作
     has_points_df = points_df is not None
     if not has_points_df:
@@ -423,26 +423,6 @@ def visualize_with_points(admin_regions, points_df=None, show_points=True, sampl
 
         label_counts = [region_labels.count(i) for i in range(len(legend_labels))]
 
-        if target_names is None and table_rows is None:
-            # 标签短名
-            short_labels = [lbl.split('（')[0] for lbl in legend_labels]
-            out_csv_name = output_csv or ('_'.join(['经过县区名'] + base_file_names[1:]) + '.csv')
-            out_rows = []
-            for idx, region in enumerate(regions):
-                lbl = region_labels[idx]
-                if lbl == NO_LABEL_INDEX:
-                    continue  # 未踏不输出
-                out_rows.append({
-                    'name': region['row']['ext_path'],
-                    'count': n_in_areas.get(idx, 0),
-                    'label': short_labels[lbl],
-                })
-            df = pd.DataFrame(out_rows, columns=['name', 'count', 'label'])
-            df.sort_values('name', inplace=True)
-            output_parent = Path(out_csv_name).parent
-            if str(output_parent) != '.':
-                output_parent.mkdir(parents=True, exist_ok=True)
-            df.to_csv(out_csv_name, index=False, encoding='utf-8')
     else:
         # 无任何标签信息：全部视为未踏
         region_labels = [NO_LABEL_INDEX] * len(regions)
@@ -644,175 +624,20 @@ def read_border_data(border_type='wgs'):
     return read_base_border_csvs(read_list)
 
 
-def discover_history_dates():
-    # loca CSV 不再保留，历史日期直接看已生成的历史 CSV
-    csv_dates = {
-        match.group(1)
-        for path in Path('history').glob('经过县区名_*.csv')
-        for match in [re.search(r'_(20\d{6})\.csv$', path.name)]
-        if match
-    }
-    label_dates = {
-        match.group(1)
-        for path in Path('add_labels').glob('add_label_list_fullname_*.json')
-        for match in [re.search(r'add_label_list_fullname_(20\d{6})\.json$', path.name)]
-        if match
-    }
-    return sorted(csv_dates & label_dates)
-
-
-def generate_history(border_data, history_dir='history'):
-    dates = discover_history_dates()
-    destination_dir = Path(history_dir)
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    pending_dates = [
-        date for date in dates
-        if not (destination_dir / f'经过县区名_base-WGS_path-WGS_{date}.csv').exists()
-    ]
-    if not pending_dates:
-        print('history 已包含所有可重建的日期，无需更新。')
-        return
-    for date in pending_dates:
-        _, path_data = load_path_data(date=date)
-        destination = destination_dir / f'经过县区名_base-WGS_path-WGS_{date}.csv'
-        visualize_with_points(
-            border_data,
-            path_data,
-            show_points=False,
-            fig_width=200,
-            label_json=f'add_labels/add_label_list_fullname_{date}.json',
-            format='jpg',
-            legend_loc='lower left',
-            sampling=10,
-            draw_map=False,
-            output_csv=str(destination),
-        )
-        print(f'历史结果已保存: {destination}')
-
-
-def update_total_level(date, world_level, japan_level):
-    total_level_path = Path('total_level.json')
-    if total_level_path.exists():
-        with total_level_path.open('r', encoding='utf-8') as f:
-            data = json.load(f)
-    else:
-        data = []
-    new_item = {
-        'date': int(date),
-        'world': world_level,
-        'china': (np.asarray(world_level) - np.asarray(japan_level)).tolist(),
-        'japan': japan_level,
-    }
-    data = [item for item in data if item['date'] != new_item['date']]
-    data.append(new_item)
-    data.sort(key=lambda item: item['date'])
-    with total_level_path.open('w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=4)
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(description='生成县区经验值地图和结果 CSV')
-    parser.add_argument('date', nargs='?', help='日期 YYYYMMDD；省略时使用最新 FWSS')
-    parser.add_argument('--date', dest='date_option', help='日期 YYYYMMDD（与位置参数二选一）')
-    parser.add_argument('--points-file', help='直接指定 loca CSV')
-    parser.add_argument('--fwss-file', help='直接指定 FWSS，不生成 loca 中间文件')
-    parser.add_argument('--labels', help='直接指定 fullname 标签 JSON')
-    parser.add_argument('--no-labels', '--ignore-labels', action='store_true', help='忽略已有标签，只生成初步 CSV')
-    parser.add_argument('--history', action='store_true', help='根据已有日期 CSV 和 fullname JSON 更新 history')
-    parser.add_argument('--from-csv', help='直接用网页输出的「经过县区名」CSV 画图，不再自己算点')
-    parser.add_argument('--no-map', action='store_true', help='只计算结果，不生成地图图片')
-    return parser.parse_args()
-
-
 if __name__ == '__main__':
-    args = parse_args()
-    check_env()
-    if args.date and args.date_option:
-        raise ValueError('日期只能通过位置参数或 --date 指定一次')
-    date_argument = args.date or args.date_option
-    if date_argument:
-        date_argument = validate_date(date_argument)
-
-    border_data = read_border_data()
-    if args.history:
-        generate_history(border_data)
-        raise SystemExit(0)
-
-    # 新流程：网页那边已经算好「经过县区名」CSV，这里只负责画，不重复算区块填色
+    parser = argparse.ArgumentParser(description='使用主站生成的行政区记录绘制静态地图，不写入时间轴')
+    parser.add_argument('date', nargs='?', help='YYYYMMDD，默认使用最新一期')
+    parser.add_argument('--date', dest='date_option')
+    parser.add_argument('--from-csv', type=Path, help='指定主站生成的历史 CSV')
+    args = parser.parse_args()
+    day = args.date or args.date_option
     if args.from_csv:
-        import csv as _csv
-        csv_path = Path(args.from_csv)
-        if not csv_path.exists():
-            raise FileNotFoundError(csv_path)
-        with csv_path.open(encoding='utf-8') as fh:
-            table_rows = list(_csv.DictReader(fh))
-        print(f'从 {csv_path} 读取 {len(table_rows)} 个行政区，跳过点集计算')
-        date = date_argument or ''.join(ch for ch in csv_path.stem if ch.isdigit())[:8] or 'unknown'
-        world_level = visualize_with_points(
-            border_data, table_rows=table_rows, fig_width=200, format='jpg',
-            legend_loc='lower left', draw_map=not args.no_map, name_hint='path-WGS')
-        japan_level = visualize_with_points(
-            border_data, table_rows=table_rows, target_names=['日本'],
-            fig_width=100, format='jpg', draw_map=False, name_hint='path-WGS')
-        update_total_level(date, world_level, japan_level)
-        raise SystemExit(0)
-
-    date, path_data = load_path_data(
-        date=date_argument,
-        points_file=args.points_file,
-        fwss_file=args.fwss_file,
-    )
-    validate_date(date)
-
-    if args.labels:
-        label_json = Path(args.labels)
-        if not label_json.exists():
-            raise FileNotFoundError(label_json)
-        label_json = str(label_json)
-    elif args.no_labels:
-        label_json = None
+        source = args.from_csv
+    elif day:
+        source = Path('history') / f'经过县区名_base-WGS_path-WGS_{validate_date(day)}.csv'
     else:
-        default_label_json = Path(f'add_labels/add_label_list_fullname_{date}.json')
-        label_json = str(default_label_json) if default_label_json.exists() else None
-        if label_json is None:
-            print(f'未找到 {default_label_json}，本次先生成未标注的初步 CSV。')
-
-    preliminary = label_json is None
-    if preliminary:
-        visualize_with_points(
-            border_data,
-            path_data,
-            show_points=False,
-            fig_width=200,
-            label_json=None,
-            format='jpg',
-            legend_loc='lower left',
-            sampling=10,
-            draw_map=False,
-        )
-        print('初步县区结果已生成，请运行 add_labels/resolve_full_names.py 生成标签 JSON。')
-        raise SystemExit(0)
-
-    world_level = visualize_with_points(
-        border_data,
-        path_data,
-        show_points=False,
-        fig_width=200,
-        label_json=label_json,
-        format='jpg',
-        legend_loc='lower left',
-        sampling=10,
-        draw_map=not args.no_map,
-    )
-    japan_level = visualize_with_points(
-        border_data,
-        path_data,
-        show_points=False,
-        fig_width=100,
-        target_names=['日本'],
-        format='jpg',
-        label_json=label_json,
-        sampling=1,
-        draw_map=False,
-    )
-    update_total_level(date, world_level, japan_level)
+        source = max(Path('history').glob('经过县区名_base-WGS_path-WGS_*.csv'))
+    with source.open(encoding='utf-8') as f:
+        rows = list(csv.DictReader(f))
+    visualize_with_points(read_border_data(), table_rows=rows, fig_width=200,
+                          format='jpg', legend_loc='lower left', name_hint='path-WGS')

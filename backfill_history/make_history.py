@@ -2,13 +2,12 @@
 
 标签规则：
   1. 以 20260614 的标签为基准，只保留「该节点确实有轨迹点」的区域；
-  2. resolve_full_names.py 里硬编码的补充标签（比现存快照更古老）+ 手动改过的历史标签，
+  2. legacy_labels.py 里的补充标签（比现存快照更古老）+ 手动改过的历史标签，
      在所有节点里都保留，不减少也不降级；
   3. 有轨迹点但没显式标签的区域记为「通過」。
 """
 import csv
 import json
-import re
 import sys
 from collections import Counter, OrderedDict
 from pathlib import Path
@@ -20,6 +19,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "web"))
 import nodes          # noqa: E402
+import legacy_labels  # noqa: E402
 import build_data as bd   # noqa: E402
 
 CACHE = HERE / "cache"
@@ -28,21 +28,9 @@ LABEL_KEY = ["lived", "stayed", "visited", "alighted", "passed"]
 # 只用「原本就存在、手工维护」的那几期做基准，避免拿脚本刚生成的日期互相链式继承，
 # 否则某个日期少了点就会把标签一路删下去
 ORIGINAL_DATES = ["20260614", "20260714", "20260728", "20260919", "20261009", "20261116"]
-RESOLVE = ROOT / "add_labels" / "resolve_full_names.py"
-
-# 这些是「比现存快照更古老」的手工标签，所有历史节点都必须保留
-FORCED_EXTRA = []
-
 
 def forced_labels():
-    """从 resolve_full_names.py 里抽出手工追加的标签。"""
-    src = RESOLVE.read_text(encoding="utf-8")
-    out = OrderedDict((k, []) for k in LABEL_KEY)
-    for key in LABEL_KEY:
-        for m in re.finditer(rf"resolved\['{key}'\]\s*\+=\s*\[(.*?)\]", src, re.S):
-            for item in re.findall(r"'([^']+)'", m.group(1)):
-                out[key].append(item)
-    return out
+    return {k: getattr(legacy_labels, k, []) for k in LABEL_KEY}
 
 
 def base_labels_for(date: str):
@@ -65,6 +53,12 @@ def main():
     if len(sys.argv) > 1:
         targets = sys.argv[1:]
     for date in targets:
+        if date not in {day for day, _ in nodes.BACKFILL}:
+            raise ValueError("旧回溯脚本仅限原始回溯日期。新快照请在主站导入")
+        if ((ROOT / "history" / f"经过县区名_base-WGS_path-WGS_{date}.csv").exists()
+                or (ROOT / "add_labels" / f"add_label_list_fullname_{date}.json").exists()):
+            print(f"  {date}: 已有记录，跳过")
+            continue
         counts_file = CACHE / f"counts_{date}.npy"
         if not counts_file.exists():
             print(f"  {date}: 还没有点数统计，跳过")
@@ -118,10 +112,9 @@ def main():
         out_csv = ROOT / "history" / f"经过县区名_base-WGS_path-WGS_{date}.csv"
         with out_csv.open("w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh, lineterminator="\n")
-            w.writerow(["name", "count", "label"])
+            w.writerow(["name", "count", "label", "unit"])
             for path, cnt, lab in rows:
-                # 与已有 CSV 保持一致：点数是 1/10 抽样统计
-                w.writerow([path, max(1, round(cnt / 10)) if cnt > 0 else 0, lab])
+                w.writerow([path, cnt, lab, 1])
 
         out_json = ROOT / "add_labels" / f"add_label_list_fullname_{date}.json"
         out_json.write_text(json.dumps(labels, ensure_ascii=False, indent=4), encoding="utf-8")

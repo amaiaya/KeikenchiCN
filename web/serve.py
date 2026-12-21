@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""本地服务：静态文件 + 标签保存接口。
+"""本地服务：静态文件、标签保存与 FWSS 导入接口。
 
 用法::
 
@@ -17,6 +17,7 @@ import csv
 from functools import lru_cache
 import json
 import shutil
+import secrets
 import threading
 import time
 import webbrowser
@@ -24,7 +25,7 @@ from datetime import date as date_cls
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 WEB = Path(__file__).resolve().parent
 PROJECT = WEB.parent
@@ -43,6 +44,45 @@ CSV_NAME = "经过县区名_base-WGS_path-WGS.csv"
 HISTORY_CSV = "history/经过县区名_base-WGS_path-WGS_{day}.csv"
 WEIGHTS = [5, 4, 3, 2, 1]
 SAVE_LOCK = threading.Lock()
+PREVIEW_LOCK = threading.Lock()
+PREVIEW = None
+PREVIEW_UNTIL = 0
+
+
+def snapshot_request(handler, parsed):
+    global PREVIEW, PREVIEW_UNTIL
+    from snapshots import Preview
+    from tracks import MAX_UPLOAD
+    origin = handler.headers.get('Origin')
+    if (handler.headers.get('X-Keikenchi') != 'snapshot' or
+            (origin and urlparse(origin).netloc != handler.headers.get('Host'))):
+        raise ValueError('请从主站打开快照导入')
+    preview = parsed.path == '/api/snapshots/preview'
+    size = int(handler.headers.get('Content-Length', 0))
+    if not 0 < size <= (MAX_UPLOAD if preview else 2**20):
+        raise ValueError('文件为空或超过大小限制（FWSS 最大 128 MiB）')
+    if not PREVIEW_LOCK.acquire(blocking=False):
+        raise ValueError('已有快照正在处理，请稍后重试')
+    try:
+        body = handler.rfile.read(size)
+        if len(body) != size:
+            raise ValueError('上传未完成')
+        if preview:
+            day = parse_qs(parsed.query).get('date', [''])[0]
+            candidate = Preview(body, day)
+            PREVIEW = candidate
+            PREVIEW_UNTIL = time.monotonic() + 1800
+            return candidate.summary
+        payload = json.loads(body)
+        if (PREVIEW is None or time.monotonic() > PREVIEW_UNTIL or
+                not secrets.compare_digest(PREVIEW.token, str(payload.get('token', '')))):
+            raise ValueError('快照预览已过期或已被替换，请重新预览')
+        with SAVE_LOCK:
+            response = PREVIEW.commit(payload.get('edits', {}))
+            PREVIEW = None
+            return response
+    finally:
+        PREVIEW_LOCK.release()
 
 
 # ---------------------------------------------------------------------------
@@ -182,21 +222,12 @@ def write_csv(day, paths, labels, counts, root=False):
     target = PROJECT / (CSV_NAME if root else HISTORY_CSV.format(day=day))
     if not target.exists():
         return None
-    rows = []
-    for i, path in enumerate(paths):
-        n = counts.get(path, 0)
-        if labels[i] == 5 and n == 0:
-            continue
-        rows.append({"name": path, "count": n,
-                     "label": LABEL_CN[labels[i]] if labels[i] < 5 else ""})
-    rows.sort(key=lambda r: r["name"])
-    if target.exists():
-        shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
-    with target.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.writer(fh, lineterminator="\n")
-        writer.writerow(["name", "count", "label"])
-        for r in rows:
-            writer.writerow([r["name"], r["count"], r["label"]])
+    from snapshots import csv_bytes
+    history = PROJECT / HISTORY_CSV.format(day=day)
+    with history.open(encoding='utf-8') as fh:
+        exact = 'unit' in next(csv.reader(fh))
+    shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
+    target.write_bytes(csv_bytes(paths, labels, counts, exact))
     return target
 
 
@@ -421,13 +452,16 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/api/save":
+        if parsed.path not in ("/api/save", "/api/snapshots/preview", "/api/snapshots/commit"):
             self.send_error(404)
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-            payload = json.loads(self.rfile.read(length) or b"{}")
-            result = self.handle_save(payload)
+            if parsed.path == "/api/save":
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                result = self.handle_save(payload)
+            else:
+                result = snapshot_request(self, parsed)
             body = json.dumps(result, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -436,14 +470,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
         except Exception as exc:  # noqa: BLE001
             body = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
-            self.send_response(500)
+            self.send_response(400 if isinstance(exc, ValueError) else 500)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
     def handle_save(self, payload):
-        with SAVE_LOCK:
+        from snapshots import write_lock
+        with SAVE_LOCK, write_lock(PROJECT):
             changes = payload.get("changes") or []
             target = payload.get("target") or "current"
             current = str(payload.get("currentDate") or "")
@@ -480,6 +515,10 @@ class Handler(SimpleHTTPRequestHandler):
             if not days:
                 raise ValueError("没有指定要保存的日期")
 
+            if current not in manifest["dates"] or (target == "dates" and not set(days) <= set(manifest["dates"])):
+                raise ValueError('请选择已有的时间节点')
+            if target == "new" and label_file(days[0]).exists():
+                raise ValueError("今天已有标签文件，请选择已有日期保存")
             written = []
             for day in days:
                 data = read_label_json(day)
@@ -489,6 +528,8 @@ class Handler(SimpleHTTPRequestHandler):
                 updated = apply_changes(data, changes)
                 written.append(write_label_json(day, updated).name)
 
+            if target == "new":
+                return {"ok": True, "files": written, "csv": [], "levels": {}}
             # 根目录那份 CSV 永远代表最新一期，只有写到最新一期时才刷新它
             all_dates = sorted(str(d) for d in manifest.get("dates") or [])
             latest = all_dates[-1] if all_dates else current
@@ -506,10 +547,7 @@ class Handler(SimpleHTTPRequestHandler):
                         written_csv.append(root_target.name)
 
             # 保存完立刻刷新网页数据，否则刷新页面还是旧的
-            try:
-                refresh_web_dates()
-            except Exception as err:                      # noqa: BLE001
-                print(f"刷新 web/data 失败: {err}")
+            refresh_web_dates()
 
             written_levels = {}
             if sync and TOTAL_LEVEL.exists():
@@ -519,8 +557,17 @@ class Handler(SimpleHTTPRequestHandler):
                         written_levels[day] = levels
                 update_total_level(written_levels)
 
+            warning = None
+            try:
+                from readme_images import refresh
+                refresh(PROJECT, include_map=latest in days)
+            except Exception as exc:
+                # The label files have already been saved. Do not suggest resubmitting.
+                warning = f"标签已保存，README 图片刷新失败（{exc}）"
+
             return {
                 "ok": True,
+                "warning": warning,
                 "files": written,
                 "csv": written_csv,
                 "levels": {d: v["world"][0] for d, v in written_levels.items()},

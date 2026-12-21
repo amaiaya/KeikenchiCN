@@ -82,8 +82,8 @@ void main() {
 
 const POINT_VS = /* glsl */ `#version 300 es
 precision highp float;
-in vec2 aLonLat;
-in float aFirst;          // 这个点最早出现在哪个时间节点
+layout(location=0) in vec2 aLonLat;
+layout(location=1) in vec2 aSpan;  // [首次可见, 首次不可见)
 uniform float uSize;
 uniform float uDiffSize;  // 新增点的尺寸
 uniform float uNode;      // 当前选中的节点下标
@@ -92,9 +92,8 @@ out float vFacing;
 out float vNew;
 ${GLSL_PROJECT}
 void main() {
-  // 这个节点上的点：最早出现在本节点或更早
-  bool keep = aFirst <= uNode + 0.5;
-  vNew = abs(aFirst - uNode) < 0.5 ? 1.0 : 0.0;
+  bool keep = aSpan.x <= uNode && (aSpan.y == 0.0 || uNode < aSpan.y);
+  vNew = keep && uNode > 0.0 && aSpan.x == uNode ? 1.0 : 0.0;
   if (!keep) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
@@ -464,12 +463,12 @@ export class MapRenderer {
     }
   }
 
-  /** 选择时间节点：只画「该节点之前就出现过」的点 */
+  /** 选择时间节点：只画在该节点可见的点 */
   setPointNode(index) {
     this.pointNode = index;
   }
 
-  /** 差异模式：只画当前节点相对上一节点新增的轨迹点 */
+  /** 差异模式：仅高亮本期有、上一期没有的点 */
   setPointDiff(on) {
     this.pointDiff = !!on;
     this.needsRender = true;
@@ -490,7 +489,7 @@ export class MapRenderer {
     this.tiles?.clear();
     this.tileMeshCache?.clear();
     this.tileAttribs?.clear();
-    if (this.points) this.setPoints(this.points, this.firstSeen);
+    if (this.points) this.setPoints(this.points, this.intervals);
     this.needsRender = true;
     this.onRestored?.();
   }
@@ -525,9 +524,9 @@ export class MapRenderer {
     gl.bindVertexArray(null);
   }
 
-  setPoints(points, firstSeen = null) {
+  setPoints(points, intervals = null) {
     this.points = points;
-    this.firstSeen = firstSeen;
+    this.intervals = intervals;
     const gl = this.gl;
     const data = new Float32Array(points.count * 2);
     for (let i = 0; i < points.count; i++) {
@@ -561,16 +560,19 @@ export class MapRenderer {
     this.pointsLat = points.lat;
 
     for (const lod of this.lods) {
-      if (!firstSeen) break;
-      if (lod.stride === 1 && firstSeen.length === lod.count) {
-        lod.first = upload(null, firstSeen);
+      if (!intervals) break;
+      if (lod.stride === 1 && intervals.length === 2 * lod.count) {
+        lod.first = upload(null, intervals);
         continue;
       }
-      const mask = new Uint8Array(lod.count);
-      for (let q = 0; q < lod.count; q++) mask[q] = firstSeen[q * lod.stride] || 0;
+      const mask = new Uint16Array(2 * lod.count);
+      for (let q = 0; q < lod.count; q++) {
+        mask[2 * q] = intervals[2 * q * lod.stride];
+        mask[2 * q + 1] = intervals[2 * q * lod.stride + 1];
+      }
       lod.first = upload(null, mask);
     }
-    this.hasFirst = !!firstSeen;
+    this.hasFirst = !!intervals;
     this.lodVaos = new Map();
     this.needsRender = true;
   }
@@ -1367,12 +1369,12 @@ export class MapRenderer {
         if (this.hasFirst && lod.first) {
           gl.bindBuffer(gl.ARRAY_BUFFER, lod.first);
           gl.enableVertexAttribArray(1);
-          gl.vertexAttribPointer(1, 1, gl.UNSIGNED_BYTE, false, 0, 0);
+          gl.vertexAttribPointer(1, 2, gl.UNSIGNED_SHORT, false, 0, 0);
         }
         gl.bindVertexArray(null);
         this.lodVaos.set(vaoKey, vao);
       }
-      gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 9999);
+      gl.uniform1f(pp.uniforms.uNode, this.pointNode ?? 65534);
       gl.uniform1f(pp.uniforms.uDiff, this.pointDiff ? 1 : 0);
       gl.bindVertexArray(this.lodVaos.get(vaoKey));
       // 各档均从原数组下标 0 开始抽样，裁剪时保持采样相位和日期一致。

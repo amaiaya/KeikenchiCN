@@ -5,7 +5,7 @@
 
 * ``manifest.json``   数据集 / 行政区树 / 各层级等信息
 * ``geo/<id>.bin.gz`` 每个数据集的行政边界（经纬度量化为 1e-7 度，delta + varint）
-* ``points.bin.gz``   最新快照的轨迹点（按纬度排序后 delta 编码）
+* ``points.bin.gz``   可回放的轨迹点（按纬度排序后 delta 编码）
 * ``dates.json``      每个历史日期的区域标签与轨迹点数量
 * ``levels.json``     世界等级历史（会同步回写 total_level.json）
 
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import struct
+import shutil
 import sys
 import time
 from shapely.geometry import Polygon
@@ -644,7 +645,7 @@ def pack_points(csv_path: Path) -> dict:
 
 
 def pack_point_first(dates: list[str]) -> dict | None:
-    """把「每个点最早出现在哪个时间节点」写成 u8 掩码，前端据此按节点过滤轨迹点。
+    """把「每个点最早出现在哪个时间节点」转换为 16 位可见区间，前端据此按节点过滤轨迹点。
 
     数据由 backfill_history/build_nodes.py 产出（按节点顺序，与 dates 排序一致）。
     """
@@ -664,10 +665,11 @@ def pack_point_first(dates: list[str]) -> dict | None:
     if top >= len(dates):
         print(f"  ! 掩码里的节点下标 {top} 超出节点数 {len(dates)}，跳过")
         return None
-    if len(dates) > 255:
-        print("  ! 节点超过 255 个，无法用 u8 编码，跳过")
-        return None
-    raw = b"KZFI" + bytes([1]) + struct.pack("<I", len(first)) + first.astype(np.uint8).tobytes()
+    if len(dates) > 65535:
+        raise ValueError("时间轴最多支持 65535 期")
+    spans = np.full((len(first), 2), 65535, dtype="<u2")
+    spans[:, 0] = first
+    raw = b"KZFI" + bytes([2]) + struct.pack("<I", len(first)) + spans.tobytes()
     out_path = DATA / "points_first.bin.gz"
     with gzip.open(out_path, "wb", compresslevel=6) as fh:
         fh.write(raw)
@@ -766,7 +768,9 @@ def build_dates(datasets, all_paths) -> dict:
         csv_labels = {}
         unknown = 0
         with csv_path.open(encoding="utf-8") as fh:
-            for row in csv.DictReader(fh):
+            reader = csv.DictReader(fh)
+            unit = 1 if "unit" in reader.fieldnames else 10
+            for row in reader:
                 name = (row.get("name") or "").strip()
                 idx = index_of.get(name)
                 if idx is None:
@@ -821,6 +825,7 @@ def build_dates(datasets, all_paths) -> dict:
             "entries": entries,
             "orphans": orphans,
             "counts": sorted(counts),
+            "countUnit": unit,
             "levels": levels,
         }
         flag = "" if mismatch == 0 else f"  ⚠ {mismatch} 处与历史 CSV 不一致"
@@ -865,7 +870,7 @@ def sync_total_level(dates: dict, write: bool = False) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建交互地图所需的二进制数据")
     parser.add_argument("--all", action="store_true", help="同时构建朝鲜半岛 / 越南 / 中亚等扩展数据集")
-    parser.add_argument("--date", help="指定轨迹点对应的日期（默认取最新 loca CSV）")
+    parser.add_argument("--date", help="仅在初始化空目录时选用指定日期的 loca CSV")
     parser.add_argument("--skip-points", action="store_true", help="不重新打包轨迹点")
     parser.add_argument("--sync-levels", action="store_true", help="用重新计算的等级覆盖 total_level.json")
     args = parser.parse_args()
@@ -885,23 +890,27 @@ def main() -> int:
 
     print("[2/4] 打包轨迹点 ...")
     points_info = {"count": 0, "bytes": 0}
-    if not args.skip_points:
+    store = PROJECT / ".timeline"
+    meta = DATA / "points_meta.json"
+    managed = (store / "points_meta.json").is_file()
+    existing = meta.exists() and (DATA / "points.bin.gz").exists()
+    if managed or existing:
+        source = (store / "points_meta.json") if managed else meta
+        points_info = json.loads(source.read_text(encoding="utf-8"))
+        if args.date and args.date != points_info["date"]:
+            raise ValueError("已有时间轴，请用主站导入快照，不能用旧 loca 覆盖")
+        print(f"  沿用已有轨迹 {points_info['date']}")
+    elif not args.skip_points:
+        # Only bootstrap an empty data directory from a legacy loca export.
         loca_files = sorted((PROJECT / "fwss_reader").glob("loca_*_wgs.csv"))
-        if not loca_files:
-            print("  ! 找不到 loca CSV，跳过（可先运行 update_fwss_and_gen.sh）")
-        else:
-            latest = loca_files[-1]
-            if args.date:
-                latest = PROJECT / "fwss_reader" / f"loca_{args.date}_wgs.csv"
+        if loca_files:
+            latest = (PROJECT / "fwss_reader" / f"loca_{args.date}_wgs.csv") if args.date else loca_files[-1]
             print(f"  使用 {latest.name}")
             points_info = pack_points(latest)
-            points_info["date"] = args.date or re.search(r"loca_(\d{8})_wgs", latest.name).group(1)
-    else:
-        meta = DATA / "points_meta.json"
-        if meta.exists():
-            points_info = json.loads(meta.read_text(encoding="utf-8"))
-    if points_info.get("count"):
-        (DATA / "points_meta.json").write_text(json.dumps(points_info, ensure_ascii=False, indent=2), encoding="utf-8")
+            points_info["date"] = re.search(r"loca_(\d{8})_wgs", latest.name).group(1)
+            meta.write_text(json.dumps(points_info, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            print("  ! 未找到本地轨迹数据")
 
     all_paths = collect_all_paths(datasets)
 
@@ -909,7 +918,13 @@ def main() -> int:
     dates = build_dates(datasets, all_paths)
 
     print("[4/4] 轨迹点分节点掩码 ...")
-    pack_point_first(sorted(dates))
+    if managed:
+        if points_info["dates"] != sorted(dates):
+            raise ValueError("时间轴与历史 CSV 的日期不一致，未覆盖轨迹数据")
+        for name in ("points.bin.gz", "points_first.bin.gz", "points_meta.json"):
+            shutil.copyfile(store / name, DATA / name)
+    elif not existing or not (DATA / "points_first.bin.gz").exists():
+        pack_point_first(sorted(dates))
 
     print("[4/4] 核对世界等级历史 ...")
     diffs = sync_total_level(dates, write=args.sync_levels)

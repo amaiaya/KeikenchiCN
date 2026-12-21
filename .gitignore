@@ -10,6 +10,8 @@
 *.svg
 __pycache__/
 !县级可视化_base-WGS_path-WGS.jpg
+!/docs/images/overview.png
+!/docs/images/timeline.png
 !history/
 !history/*.csv
 
@@ -46,3 +48,8 @@ web/penghu_adjust.html
 
 # Local track workspaces contain private coordinates
 *.kwmap
+
+# Private point intervals, temporary staged imports and write lock
+/.timeline/
+/.timeline-*/
+/.timeline.lock

@@ -1,12 +1,13 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
+import { bindSnapshots } from './snapshots.js?v=1.19';
 import { PilgrimageLayer } from './pilgrimage.js?v=1.17';
-import { MapRenderer } from './renderer.js?v=1.17';
+import { MapRenderer } from './renderer.js?v=1.19';
 import { View, LabelLayer } from './view.js?v=1.16';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.15';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.19';
 import { PROJECTIONS, screenToLonLat, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.15';
-import { loadPoints, loadPointFirst } from './geo.js?v=1.15';
+import { loadPoints, loadIntervals } from './geo.js?v=1.19';
 
 const BASEMAPS = {
   '': { url: null, attrib: '' },
@@ -51,7 +52,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.18';
+const APP_VERSION = '1.19';
 
 const state = {
   manifest: null,
@@ -120,6 +121,11 @@ async function boot() {
   state.pilgrimage = new PilgrimageLayer(state, closeEditor);
 
   buildUI();
+  bindSnapshots(state.model, toast, (day) => {
+    state.model.date = day;
+    syncHash();
+    location.reload();
+  });
 
   const area = el('map-area');
   const resize = () => {
@@ -148,13 +154,20 @@ async function boot() {
     await ensureLevel(ds);
   }
   setLoading('读取轨迹点…');
-  const [points, pointFirst] = await Promise.all([
+  const [points, timeline] = await Promise.all([
     loadPoints('data/points.bin.gz'),
-    loadPointFirst('data/points_first.bin.gz').catch(() => null),
+    loadIntervals('data/points_first.bin.gz', manifest.dates.length).catch((error) => {
+      if (manifest.points?.intervals) throw error;
+      console.warn(error);
+      return null;
+    }),
   ]);
   state.points = points;
-  state.pointFirst = pointFirst;
-  renderer.setPoints(points, pointFirst);
+  if (timeline && timeline.spans.length !== points.count * 2) {
+    throw Error('轨迹坐标和时间索引数量不一致，请重新载入');
+  }
+  state.model.trackTotals = timeline?.totals;
+  renderer.setPoints(points, timeline?.spans);
 
   renderer.setDatasets(state.model.datasets);
   renderer.setPalette(state.palette);
@@ -389,7 +402,7 @@ function handleHover(px, py) {
       card.innerHTML = `
       <div class="t">${escapeHtml(node.path)}</div>
       <div class="l">${lab === NONE_INDEX ? '未踏' : LABEL_FULL[lab]}</div>
-      <div class="l">轨迹点 ${node.count ? `≈ ${n.toLocaleString()}` : '0'} 个</div>
+      <div class="l">轨迹点 ${node.count ? `${state.model.dates[state.model.date].countUnit === 1 ? "" : "≈ "}${n.toLocaleString()}` : '0'} 个</div>
       <div class="hint">点击可修改标签</div>`;
     }
     const x = Math.min(px + 14, rect.width - 200);
@@ -434,7 +447,7 @@ function openEditor(hit) {
   const pts = state.model.estimatePoints(node.count);
   const info = ds.levels.find((lv) => lv.index === ds.level);
   const sub = node.ids.length > 1 ? `${node.ids.length} 个子区域 · ` : '';
-  let meta = `${sub}轨迹点 ${node.count ? `≈ ${pts.toLocaleString()} 个` : '0 个'}<br>`
+  let meta = `${sub}轨迹点 ${node.count ? `${state.model.dates[state.model.date].countUnit === 1 ? "" : "≈ "}${pts.toLocaleString()} 个` : '0 个'}<br>`
     + `当前标签：<b>${node.label === NONE_INDEX ? '未踏' : LABEL_FULL[node.label]}</b>`;
   if (!isLeafLevel(ds)) {
     meta += `<br><span style="color:#b45309">${info ? info.name : '该层级'}的标签由下一级自动汇总，`
@@ -580,6 +593,7 @@ function buildUI() {
 
   // 快捷键
   window.addEventListener('keydown', (e) => {
+    if (el('fwss-dialog').open) return;
     if (e.key === 'Escape') { closeEditor(); state.pilgrimage.close(); }
     if (e.target.matches('input, select, textarea')) return;
     if (!state.selectedNode || !state.selected) return;
@@ -935,14 +949,14 @@ async function doSave(mode) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
-    toast(`已保存：${data.files?.join('、') || '完成'}`);
+    toast(data.warning || `已保存：${data.files?.join('、') || '完成'}`, !!data.warning);
     el('save-modal').classList.remove('show');
     state.model.dirtyDates.clear();
-    state.modelLabelSnapshot();
     // 服务端已经重建 web/data，这里把最新数据取回来，页面当场就能看到改动
     try {
       const fresh = await fetch('data/dates.json', { cache: 'no-store' }).then((r) => r.json());
       state.model.reload(fresh);
+      state.modelLabelSnapshot();
       refreshDisplayLabels();
       refreshLabels();
     } catch (err) {
@@ -988,11 +1002,13 @@ function regionHighlightCodes() {
   const idx = dates.indexOf(state.model.date);
   const levels = state.model.datasets.map((ds) => ds.level).join(',');
   const key = state.model.date + '|' + levels;
-  if (regionHighlightCache.key === key) return regionHighlightCache.map;
   const map = new Map();
   if (idx <= 0) return map;
   const prev = state.model.ensureEffective(dates[idx - 1]);
   const cur = state.model.ensureEffective(state.model.date);
+  if (regionHighlightCache.key === key && regionHighlightCache.prev === prev && regionHighlightCache.cur === cur) {
+    return regionHighlightCache.map;
+  }
   for (const ds of state.model.datasets) {
     if (!ds.display) continue;
     const a0 = prev.get(ds.id);
@@ -1005,7 +1021,7 @@ function regionHighlightCodes() {
       if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === NONE_INDEX ? 1 : 2);
     }
   }
-  regionHighlightCache = { key, map };
+  regionHighlightCache = { key, map, prev, cur };
   return map;
 }
 
@@ -1124,8 +1140,8 @@ function renderTimeline() {
   // 横轴按真实日期间隔排布
   const parse = (d) => Number(d.slice(0, 4)) * 372 + Number(d.slice(4, 6)) * 31 + Number(d.slice(6, 8));
   const ts = series.map((s) => parse(s.date));
-  const t0 = Math.min(...ts);
-  const t1 = Math.max(...ts);
+  const t0 = ts[0];
+  const t1 = ts.at(-1);
 
   const padL = 34;
   const padR = 40;
@@ -1144,8 +1160,8 @@ function renderTimeline() {
   const pointPct = pct(pointAbs);
 
   const all = levelPct.concat(pointPct);
-  const dataLo = Math.min(0, ...all);
-  const dataHi = Math.max(0, ...all);
+  const dataLo = all.reduce((lo, x) => Math.min(lo, x), 0);
+  const dataHi = all.reduce((hi, x) => Math.max(hi, x), 0);
   let lo = dataLo;
   let hi = dataHi;
   if (hi - lo < 1e-6) { hi = lo + 1; }
@@ -1194,8 +1210,8 @@ function renderTimeline() {
 
   // 左右两套刻度：位置由百分比决定，数值写各自的绝对值
   const extremeIdx = (arr) => ({
-    min: arr.indexOf(Math.min(...arr)),
-    max: arr.indexOf(Math.max(...arr)),
+    min: arr.reduce((i, x, j) => x < arr[i] ? j : i, 0),
+    max: arr.reduce((i, x, j) => x > arr[i] ? j : i, 0),
   });
   const lvIdx = extremeIdx(levelPct);
   const ptIdx = extremeIdx(pointPct);
@@ -1207,8 +1223,8 @@ function renderTimeline() {
   };
   tickLabel(String(levelAbs[lvIdx.max]), padL - 3, yOf(levelPct[lvIdx.max]), 'right', '#2563eb');
   tickLabel(String(levelAbs[lvIdx.min]), padL - 3, yOf(levelPct[lvIdx.min]), 'right', '#2563eb');
-  tickLabel(`${(pointAbs[ptIdx.max] * 10 / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.max]), 'left', '#e8712d');
-  tickLabel(`${(pointAbs[ptIdx.min] * 10 / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.min]), 'left', '#e8712d');
+  tickLabel(`${(pointAbs[ptIdx.max] / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.max]), 'left', '#e8712d');
+  tickLabel(`${(pointAbs[ptIdx.min] / 10000).toFixed(1)}万`, w - padR + 3, yOf(pointPct[ptIdx.min]), 'left', '#e8712d');
   ctx.textAlign = 'left';
 
   // 时间刻度
@@ -1248,15 +1264,15 @@ function renderTimeline() {
   }
   for (const ds of state.model.datasets) {
     const n = (cur.pointsByGroup || {})[ds.name] || 0;
-    if (n > 0) pointParts.push(`${ds.name} ${(n * 10 / 10000).toFixed(1)}万`);
+    if (n > 0) pointParts.push(`${ds.name} ${(n / 10000).toFixed(1)}万`);
   }
   el('level-table').innerHTML =
     `<span style="color:#2563eb">■</span> 世界等级 <b>${cur.world[0]}</b>`
     + `${pctVsPrev(cur.world[0], base ? base.world[0] : 0)}`
     + `<div class="level-breakdown">= ${levelParts.join(' + ')}</div>`
-    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points * 10 / 10000).toFixed(1)}万</b>`
+    + `<span style="color:#e8712d">■</span> 轨迹点 <b>${(cur.points / 10000).toFixed(1)}万</b>`
     + `${pctVsPrev(cur.points, base ? base.points : 0)}`
-    + `<div class="level-breakdown">= ${pointParts.join(' + ')}</div>`;
+    + `<div class="level-breakdown">${state.model.dates[cur.date].countUnit === 1 ? '区内' : '区内估算'} ${pointParts.join(' + ') || '0'}</div>`;
 
   // 与上一期对比
   const prev = series[curIdx - 1];

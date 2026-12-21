@@ -1,58 +1,29 @@
 # 展示
-![Keikenchi Map at 2026-11-23.](./县级可视化_base-WGS_path-WGS.jpg)
 
-# 使用流程
+![行政区等级填色全图](./docs/images/overview.png)
 
-在项目根目录执行以下命令。两个流程脚本会自动执行 `conda activate geo`；`fwss_reader.py` 不带参数时会选择 `fwss/` 中时间戳最新的快照，只保留最新的 `loca_YYYYMMDD_wgs.csv`。
+![世界等级与轨迹点数随时间变化](./docs/images/timeline.png)
 
-日常更新 FWSS 时，可以直接使用两个脚本：
+# 更新主站
 
-```bash
-./update_fwss_and_gen.sh
-# 手动修改 add_labels/add_label_list.json
-./resolve_labels_and_gen.sh
-```
+每次查找最新 FWSS，先从 OpenList 进入坚果云的 `Fog of World/Databases/land-sea.fwdb/Snapshots/`，按年月找到最新月份，再按文件名时间戳选择最新快照。详见[快照选取规则](web/README.md#查找最新-fwss)。
 
-也可以使用带确认环节的总脚本，一次完成上述流程：
-
-```bash
-./update_fwss_with_confirmation.py
-```
-
-它会先运行 `update_fwss_and_gen.sh`，再把最新无标签 CSV 与执行前的上一个 CSV 按 `name` 列比较，列出新增区县。此时可以手动修改 `add_labels/add_label_list.json`，完成后按回车继续；直接按回车表示无需修改，输入 `q` 并回车则中止最终生成。
-
-第一个脚本会读取最新 FWSS、删除旧的 `loca` CSV，并生成无标签的 `经过县区名_base-WGS_path-WGS.csv`。第二个脚本会从当前 `loca` 文件名取得日期，生成 `add_label_list_fullname_YYYYMMDD.json`，再生成最终结果，并把带标签 CSV 备份到 `history/`。
-
-如果 Python 不在默认环境中，可以通过 `PYTHON_BIN` 指定解释器，例如 `PYTHON_BIN=/path/to/python ./update_fwss_and_gen.sh`。
-
-也可以手动执行底层命令：
-
-```bash
-python fwss_reader/fwss_reader.py
-python gen_vis_keikenchi_map.py --date YYYYMMDD
-python add_labels/resolve_full_names.py --date YYYYMMDD
-python gen_vis_keikenchi_map.py --date YYYYMMDD
-```
-
-`gen_vis_keikenchi_map.py` 在找不到对应的 fullname 标签 JSON 时，会直接读取对应的 FWSS（有同日期 CSV 时优先读取 CSV），只生成初步的县区 CSV。标签解析完成后再次执行即可生成最终地图、统计和县区结果。
-
-历史结果执行 `python gen_vis_keikenchi_map.py --history` 生成，结果写入 `history/`（不再需要保留旧的 `loca` CSV）。
-
-`loca_*.csv` 只是一次性的中间产物：打包成 `web/data/points.bin.gz` 之后即可删除，需要重画时用 `python gen_vis_keikenchi_map.py --points-file web/data/points.bin.gz`。
-
-
-# 交互版网页地图
-
-`web/` 下有一套可以在浏览器里缩放、切换投影、改标签的版本（含三维地球、可选 OSM 底图、
-等级历史回溯和标签保存）。默认无底图、默认按最高一级行政区显示（中国省级、日本都道府县）。首次使用先生成数据再启动服务：
+在已有主站数据的项目根目录启动服务。快照导入需要 NumPy、Shapely 2 和 Matplotlib。
 
 ```bash
 conda activate geo
-python web/build_data.py     # 把边界 / 轨迹点 / 标签打包成 web/data/，约 30 秒
-python web/serve.py          # 打开 http://127.0.0.1:8765
+python web/serve.py --open
 ```
 
-细节见 [web/README.md](./web/README.md)。
+在主站顶部点「导入 FWSS」，选择**完整快照**，核对日期，点「预览变化」。在新增行政区和点位有变化的行政区列表里选择标签，然后点「加入时间轴」。新节点使用最新一期的标签，完整计算每个点的归属。无需手工修改标签文件或重跑边界构建。
+
+如果浏览器不可用，以下命令调用相同的预览和写入逻辑。去掉 `--preview` 后输入节点日期确认写入。
+
+```bash
+python update_fwss_with_confirmation.py '合并-20261221T123130+0800.fwss' --preview
+```
+
+日常更新只需上述入口。首次构建边界、恢复本地历史和时间轴的说明见[主站使用指南](web/README.md)。原始轨迹和本机标签数据不随 Git 仓库分发。
 
 # 参考
 * Fog Machine：https://github.com/CaviarChen/fog-machine
@@ -67,10 +38,10 @@ python web/serve.py          # 打开 http://127.0.0.1:8765
 
 ## 画图流程
 
-有新快照时，先用网页那套脚本生成数据（`python web/build_data.py`），它会输出
-`history/经过县区名_base-WGS_path-WGS_YYYYMMDD.csv`；然后直接用这份 CSV 画图，不再重复算区块填色：
+导入 FWSS 后，主站和备用命令都会自动刷新上方两张图。也可以运行 `python web/readme_images.py`，从本机主站数据重新生成图片。
+
+用主站已生成的历史 CSV 导出静态图片，省略日期时取最新一期。此脚本不改动历史和等级。
 
 ```bash
-python gen_vis_keikenchi_map.py --from-csv history/经过县区名_base-WGS_path-WGS_20261123.csv 20261123
+python gen_vis_keikenchi_map.py --date 20261123
 ```
-
