@@ -51,7 +51,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.17';
+const APP_VERSION = '1.18';
 
 const state = {
   manifest: null,

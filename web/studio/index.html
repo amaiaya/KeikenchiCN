@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>轨迹工作区 · 世界迷雾</title>
+    <link rel="stylesheet" href="vendor/leaflet.css" />
+    <link rel="stylesheet" href="studio.css" />
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="../" title="返回政区地图"
+        ><svg viewBox="0 0 30 30" width="28" height="28" aria-hidden="true">
+          <path fill="currentColor" d="M0 0h30v30H0z"/>
+          <path fill="none" stroke="white" stroke-width="2" d="M6 21l7-12 5 10 6-11"/>
+          <path fill="white" d="M4 19h4v4H4zm7-12h4v4h-4zm5 10h4v4h-4zm6-11h4v4h-4z"/>
+        </svg><span>轨迹工作区</span></a
+      >
+      <button id="open" data-icon="open" title="打开镜像 (Ctrl + O)">打开<span>镜像</span></button>
+      <button id="save" data-icon="save" title="保存镜像 (Ctrl + S)">保存</button>
+      <button id="saveAs" data-icon="saveAs" title="另存为 (Ctrl + Shift + S)">另存为</button>
+      <i></i>
+      <button id="undo" data-icon="undo" title="撤销 (Ctrl + Z)">撤销</button>
+      <button id="redo" data-icon="redo" title="重做 (Ctrl + Shift + Z)">重做</button>
+      <span class="spacer"></span>
+      <button id="help" data-icon="help" title="使用指南 (F1)">指南</button>
+      <button id="toggle" data-icon="layers" class="mobile" aria-expanded="false" aria-controls="drawer"><span>图层</span></button>
+    </header>
+    <div id="context">
+      <strong id="toolName">平移</strong>
+      <span id="eraser" hidden>半径 <input aria-label="橡皮擦半径" id="radius" type="range" min="2" max="80" value="14" /><span id="px">14</span> px</span>
+      <span id="nodeCount" hidden></span>
+      <button id="cancel" hidden>取消</button>
+      <button id="finish" class="primary" hidden>完成</button>
+      <span id="hint"></span>
+      <div id="base">
+        <label for="source" data-icon="map">底图</label>
+        <select id="source" aria-label="底图">
+          <option value="osm">OpenStreetMap</option>
+          <option value="amap">高德地图</option>
+          <option value="amap-sat">高德卫星</option>
+          <option value="sat">Esri 卫星</option>
+          <option value="none">空白底图</option>
+        </select>
+        <label class="railToggle" title="OpenRailwayMap · 铁路、站名与线路标注"><input type="checkbox" id="railway" aria-label="OpenRailwayMap 铁路与标注" /><span class="railName">OpenRailwayMap</span><span class="railShort">铁路</span></label>
+        <button id="fit" data-icon="fit" aria-label="定位可见图层" title="定位可见图层"></button>
+      </div>
+    </div>
+    <main>
+      <nav id="tools" aria-label="绘图工具">
+        <button data-tool="pan" data-icon="pan" title="平移 (H) · 也可按住空格">平移</button>
+        <button data-tool="point" data-icon="point" title="单点 (P)">单点</button>
+        <button data-tool="line" data-icon="line" title="节点连线 (L)" aria-label="节点连线">连线</button>
+        <button data-tool="edit" data-icon="edit" title="改节点 (V)" aria-label="改节点">节点</button>
+        <button data-tool="erase" data-icon="erase" title="橡皮擦 (E)">橡皮擦</button>
+        <div class="spacer"></div>
+        <button id="zoomIn" data-icon="add" title="放大" aria-label="放大"></button>
+        <button id="zoomOut" data-icon="minus" title="缩小" aria-label="缩小"></button>
+      </nav>
+      <section id="stage">
+        <div id="map"></div>
+        <div id="brush" hidden></div>
+        <div id="welcome">
+          <svg class="contour" viewBox="0 0 360 84" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <path id="ridge" d="M-15 15C45 -19 88 8 95 39S148 102 183 63 204 7 249 13 303 74 381 26"/>
+            </defs>
+            <g fill="none" stroke="#ccdaeb">
+              <use href="#ridge" y="-40"/><use href="#ridge" y="-30"/><use href="#ridge" y="-20"/>
+              <use href="#ridge" y="-10"/><use href="#ridge"/><use href="#ridge" y="10"/>
+              <use href="#ridge" y="20"/><use href="#ridge" y="30"/><use href="#ridge" y="40"/>
+              <use href="#ridge" y="50"/><use href="#ridge" y="60"/><use href="#ridge" y="70"/>
+            </g>
+            <path d="M-2 78L47 49 86 62 139 29 195 45 238 21 303 54 362 23" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M44 46h6v6h-6zM83 59h6v6h-6zM136 26h6v6h-6zM192 42h6v6h-6zM235 18h6v6h-6zM300 51h6v6h-6z" stroke-width="2" fill="white" stroke="currentColor"/>
+          </svg>
+          <h2>导入轨迹</h2>
+          <p>拖入 FWSS、KML 或工作区镜像</p>
+          <div class="row">
+            <button class="primary grow" id="start" data-icon="open">从目录导入</button>
+            <button class="grow" id="startFile" data-icon="file">选择文件</button>
+          </div>
+          <button id="startBlank" data-icon="add">新建空白图层</button>
+          <p id="welcomeNote">首次点击「保存」时选择镜像保存位置。</p>
+        </div>
+        <div id="notice" role="status" hidden></div>
+        <div id="drop" hidden>松开以导入图层或打开镜像</div>
+      </section>
+      <button id="shade" aria-label="收起图层" hidden></button>
+      <aside id="drawer" aria-label="图层与导出">
+        <div class="panelHead">
+          <h2 data-icon="layers">图层 <small id="total"></small></h2>
+          <button id="blank" data-icon="add">新建</button>
+        </div>
+        <div class="section imports">
+          <button id="folder" class="grow" data-icon="open">从目录导入</button>
+          <button id="files" class="grow" data-icon="file">选择文件</button>
+        </div>
+        <div id="layers"></div>
+        <div id="props" hidden>
+          <div class="row appearance">
+            <input type="color" id="color" aria-label="颜色" title="图层颜色"/><label for="alpha">不透明度</label>
+            <input id="alpha" class="grow" type="range" min="5" max="100" /><span id="opacity"></span>
+          </div>
+          <div class="row appearance">
+            <span id="widthPreview" aria-hidden="true"></span>
+            <label for="pathWidth">路径粗细</label>
+            <input id="pathWidth" type="range" min="1" max="16" step="1" class="grow" />
+            <output id="widthValue" for="pathWidth"></output>
+          </div>
+          <div class="row compact">
+            <button id="up" data-icon="up">上移</button><button id="down" data-icon="down">下移</button>
+            <button id="copy" data-icon="copy">复制</button><button id="locate" data-icon="fit">定位</button>
+            <button id="rename" data-icon="rename">改名</button><button id="delete" data-icon="delete">移除</button>
+          </div>
+          <div class="row" id="folderRow">
+            <button id="relink" data-icon="open">绑定源目录</button><span id="binding" class="muted"></span>
+          </div>
+        </div>
+        <details open>
+          <summary data-icon="diff">单向差异</summary>
+          <div class="section">
+            <div class="comparison">
+              <label for="a">A</label><select id="a" aria-label="来源图层 A"></select>
+              <button id="swap" data-icon="swap" title="交换 A 和 B">交换</button>
+              <label for="b">B</label><select id="b" aria-label="对照图层 B"></select>
+            </div>
+            <label class="row check">
+              <input type="checkbox" id="compare" /><span class="swatch"></span>高亮 A 有、B 没有的点</label>
+            <div id="diffCount" class="muted"></div>
+          </div>
+        </details>
+        <details open>
+          <summary data-icon="export">导出</summary>
+          <div class="section">
+            <div class="row">
+              <select id="format" aria-label="导出格式">
+                <option value="fwss">FWSS</option>
+                <option value="kml">KML</option>
+              </select>
+              <button id="single" class="grow">当前图层</button>
+              <button id="merged" class="grow">合并可见并导出</button>
+            </div>
+            <div class="row"><button id="merge" class="grow">合并可见为新图层</button></div>
+            <div class="row">
+              <button id="checkAll">全选</button><button id="batch" class="primary grow">分别另存已选</button>
+            </div>
+            <div class="muted" id="prefix"></div>
+          </div>
+        </details>
+      </aside>
+    </main>
+    <footer>
+      <span id="zoom"></span><span id="position">WGS84</span>
+      <span id="status">就绪</span>
+      <span id="project">未命名</span>
+    </footer>
+    <input type="file" id="fileInput" multiple accept=".fwss,.kml" hidden />
+    <input type="file" id="projectInput" accept=".kwmap" hidden />
+    <dialog id="saveLocation">
+      <form method="dialog">
+        <h2>保存工作区镜像</h2>
+        <label for="mirrorName">镜像名称</label>
+        <input id="mirrorName" type="text" required pattern=".*\S.*" maxlength="180" />
+        <p>此浏览器无法直接覆盖设备文件。保存在此浏览器后，再点「保存」会更新同一份镜像。</p>
+        <p>浏览器中的镜像仅在当前网址可用。更换网址或清除网站数据前，请下载副本。</p>
+        <div class="row">
+          <button value="cancel" formnovalidate>取消</button>
+          <button value="download">下载副本</button>
+          <button value="local" class="primary">保存在此浏览器</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="picker">
+      <form method="dialog">
+        <h2 id="pickTitle"></h2>
+        <p id="pickText"></p>
+        <div id="options"></div>
+        <div class="row">
+          <button type="button" id="pickAll">全选</button><span class="spacer"></span
+          ><button value="cancel" formnovalidate>取消</button
+          ><button value="ok" class="primary" id="accept">确定</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="manual">
+      <form method="dialog">
+        <div class="row">
+          <h2>使用指南</h2>
+          <button>关闭</button>
+        </div>
+        <article id="guide"></article>
+      </form>
+    </dialog>
+    <div id="busy" hidden><span></span><b></b></div>
+    <script src="vendor/leaflet.js"></script>
+    <script type="module" src="studio.js"></script>
+  </body>
+</html>
