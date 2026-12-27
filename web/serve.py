@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 from functools import lru_cache
+from http.client import HTTPException
 import json
 import shutil
 import secrets
@@ -47,6 +48,19 @@ SAVE_LOCK = threading.Lock()
 PREVIEW_LOCK = threading.Lock()
 PREVIEW = None
 PREVIEW_UNTIL = 0
+OPENLIST_LIST = '/api/snapshots/openlist'
+OPENLIST_PREVIEW = '/api/snapshots/openlist-preview'
+
+
+def local_openlist_request(handler):
+    # Only expose the guest library to a browser on the machine running this service.
+    host = handler.headers.get('Host', '').lower()
+    port = handler.server.server_port
+    allowed = {name + (f':{port}' if port != 80 else '') for name in ('localhost', '127.0.0.1', '[::1]')}
+    if (handler.client_address[0] not in ('127.0.0.1', '::1') or host not in allowed
+            or handler.headers.get('Origin', '').lower() != 'http://' + host
+            or any(key in handler.headers for key in ('Forwarded', 'X-Forwarded-For', 'X-Forwarded-Host'))):
+        raise ValueError('坚果云读取仅限本机，请通过 127.0.0.1 或 localhost 打开主站。')
 
 
 def snapshot_request(handler, parsed):
@@ -61,14 +75,26 @@ def snapshot_request(handler, parsed):
     size = int(handler.headers.get('Content-Length', 0))
     if not 0 < size <= (MAX_UPLOAD if preview else 2**20):
         raise ValueError('文件为空或超过大小限制（FWSS 最大 128 MiB）')
+    cloud = parsed.path in (OPENLIST_LIST, OPENLIST_PREVIEW)
+    if cloud:
+        local_openlist_request(handler)
+        import openlist_cloud
+        selection = json.loads(handler.rfile.read(size))
+        if not isinstance(selection, dict):
+            raise ValueError('请选择坚果云快照')
+        if parsed.path == OPENLIST_LIST:
+            return openlist_cloud.listing(selection.get('year'), selection.get('month'))
     if not PREVIEW_LOCK.acquire(blocking=False):
         raise ValueError('已有快照正在处理，请稍后重试')
     try:
-        body = handler.rfile.read(size)
-        if len(body) != size:
-            raise ValueError('上传未完成')
-        if preview:
+        if cloud:
+            body, day = openlist_cloud.download(selection)
+        else:
+            body = handler.rfile.read(size)
+            if len(body) != size:
+                raise ValueError('上传未完成')
             day = parse_qs(parsed.query).get('date', [''])[0]
+        if preview or cloud:
             candidate = Preview(body, day)
             PREVIEW = candidate
             PREVIEW_UNTIL = time.monotonic() + 1800
@@ -450,13 +476,47 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def studio_openlist(self, route):
+        local_openlist_request(self)
+        if self.headers.get('X-Keikenchi') != 'openlist':
+            raise ValueError('请从本机轨迹工作区读取坚果云。')
+        size = int(self.headers.get('Content-Length', 0))
+        if not 0 < size <= 65536:
+            raise ValueError('目录参数无效。')
+        import openlist_cloud
+        payload = json.loads(self.rfile.read(size))
+        if not isinstance(payload, dict):
+            raise ValueError('目录参数无效。')
+        parts = payload.get('parts')
+        if route == '/api/studio/openlist/list':
+            return openlist_cloud.browse(parts)
+        length = payload.get('size')
+        with openlist_cloud.studio_file(parts, length) as source:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(length))
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            # After response headers, a failed transfer must end as a short file,
+            # never with a JSON error appended to the binary content.
+            try:
+                shutil.copyfileobj(source, self.wfile, 256 * 1024)
+            except (OSError, HTTPException):
+                self.close_connection = True
+
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/save", "/api/snapshots/preview", "/api/snapshots/commit"):
+        studio_cloud = parsed.path in ('/api/studio/openlist/list', '/api/studio/openlist/file')
+        if not studio_cloud and parsed.path not in ("/api/save", "/api/snapshots/preview", "/api/snapshots/commit",
+                               OPENLIST_LIST, OPENLIST_PREVIEW):
             self.send_error(404)
             return
         try:
-            if parsed.path == "/api/save":
+            if studio_cloud:
+                result = self.studio_openlist(parsed.path)
+                if result is None:
+                    return
+            elif parsed.path == "/api/save":
                 length = int(self.headers.get("Content-Length") or 0)
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 result = self.handle_save(payload)

@@ -1,4 +1,4 @@
-import { LABEL_CN } from './model.js?v=1.19';
+import { LABEL_CN } from './model.js?v=1.20';
 
 const $ = (name) => document.getElementById('fwss-' + name);
 const fmt = (n) => n.toLocaleString('zh-CN');
@@ -23,6 +23,10 @@ export function bindSnapshots(model, toast, onCommit) {
   const latest = model.availableDates.at(-1);
   const edits = new Map();
   let preview = null, task = null, saving = false;
+  let cloud = false, folder = null;
+  const remote = $('remote');
+  const selected = () => folder?.files[remote.selectedIndex];
+  $('sources').hidden = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 
   function status(message, error = false) {
     $('status').textContent = message;
@@ -30,8 +34,11 @@ export function bindSnapshots(model, toast, onCommit) {
   }
   function controls() {
     const day = date.value.replaceAll('-', '');
-    const ready = file.files.length && day > latest && date.validity.valid;
-    file.disabled = date.disabled = !!task;
+    const ready = (cloud ? selected() : file.files.length) && day > latest && date.validity.valid;
+    file.disabled = !!task;
+    date.disabled = cloud || !!task;
+    for (const id of ['year', 'month', 'remote', 'latest']) $(id).disabled = !!task;
+    $('local').disabled = $('cloud').disabled = saving;
     $('close').disabled = $('cancel').disabled = saving;
     $('preview').disabled = !!task || !ready || !!preview;
     $('commit').disabled = !!task || !preview;
@@ -44,12 +51,60 @@ export function bindSnapshots(model, toast, onCommit) {
     status(date.value && date.value.replaceAll('-', '') <= latest ? '请选晚于最新一期的日期。' : '');
     controls();
   }
+  function selectRemote() {
+    const item = selected();
+    date.value = item ? iso(item.day) : '';
+    remote.title = item?.name || '';
+    reset();
+    if (!item) status('该月份没有带时间戳的 FWSS，请选择其他月份。');
+    else if (item.day <= latest) status('该快照日期不晚于主站最新一期，无需重复导入。');
+    else if (folder.skipped) status('已跳过 ' + folder.skipped + ' 个无法识别时间戳的文件。');
+  }
+  async function loadFolder(year, month) {
+    const current = task = new AbortController();
+    folder = null;
+    remote.replaceChildren();
+    date.value = '';
+    reset();
+    status('正在通过本机 OpenList 读取坚果云…');
+    try {
+      const data = await request('openlist', JSON.stringify({ year, month }), current.signal);
+      if (task !== current) return;
+      folder = data;
+      $('year').replaceChildren(...data.years.map(y => new Option(y, y, false, y === data.year)));
+      $('month').replaceChildren(...data.months.map(m => new Option(m, m, false, m === data.month)));
+      remote.replaceChildren(...data.files.map(f => new Option(f.name)));
+      selectRemote();
+    } catch (err) {
+      if (task === current) status(err.message, true);
+    } finally {
+      if (task === current) { task = null; controls(); }
+    }
+  }
+  function source(useCloud) {
+    task?.abort();
+    task = null;
+    cloud = useCloud;
+    $('local').setAttribute('aria-pressed', String(!cloud));
+    $('cloud').setAttribute('aria-pressed', String(cloud));
+    $('folder').hidden = remote.hidden = !cloud;
+    file.hidden = cloud;
+    date.value = cloud ? '' : iso(snapshotDay(file.files[0]?.name || ''));
+    reset();
+    if (cloud) loadFolder();
+  }
+  $('local').onclick = () => { if (cloud) source(false); };
+  $('cloud').onclick = () => { if (!cloud) source(true); };
+  $('year').onchange = () => loadFolder($('year').value);
+  $('month').onchange = () => loadFolder($('year').value, $('month').value);
+  $('latest').onclick = () => loadFolder();
+  remote.onchange = selectRemote;
   document.getElementById('btn-fwss').onclick = () => {
     if (model.hasEdits()) return toast('请先保存或撤销当前标签修改，再导入快照', true);
     file.value = date.value = '';
     date.min = iso(latest);
     $('help').textContent = '最新一期为 ' + iso(latest) + '。请选择此后的完整 FWSS，预览时不会写入时间轴。';
-    reset();
+    source(false);
     modal.showModal();
   };
   $('close').onclick = $('cancel').onclick = () => modal.close();
@@ -127,9 +182,13 @@ export function bindSnapshots(model, toast, onCommit) {
     reset();
     const current = task = new AbortController();
     controls();
-    status('正在核对完整轨迹、行政区和上一期标签…');
+    status(cloud ? '正在读取坚果云快照并核对轨迹变化…' : '正在核对完整轨迹、行政区和上一期标签…');
     try {
-      const data = await request('preview?date=' + date.value.replaceAll('-', ''), file.files[0], current.signal);
+      const data = cloud
+        ? await request('openlist-preview', JSON.stringify({
+            year: folder.year, month: folder.month, name: selected().name, size: selected().size,
+          }), current.signal)
+        : await request('preview?date=' + date.value.replaceAll('-', ''), file.files[0], current.signal);
       if (task !== current) return;
       if (data.previous !== latest) throw Error('时间轴已有新一期，请刷新页面后再试。');
       preview = data;

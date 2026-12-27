@@ -2,6 +2,7 @@ import { eachPixel } from './grid.js';
 
 // All toolbar icons share a 24-unit grid and inherit the control's foreground.
 const glyphs = {
+  cloud: 'M7 19h11a4.5 4.5 0 0 0 .6-9A7 7 0 0 0 5 9a5 5 0 0 0 2 10z',
   open: 'M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8Z',
   save: 'M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-8h9v8',
   saveAs: 'M10 21H4V3h13l3 3v3M8 3v6h7V3M13 18l7-7 2 2-7 7-3 1z',

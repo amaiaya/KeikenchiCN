@@ -80,7 +80,10 @@
             <button class="primary grow" id="start" data-icon="open">从目录导入</button>
             <button class="grow" id="startFile" data-icon="file">选择文件</button>
           </div>
-          <button id="startBlank" data-icon="add">新建空白图层</button>
+          <div class="welcomeMore">
+            <button id="cloudStart" data-icon="cloud" hidden>从坚果云导入</button>
+            <button id="startBlank" data-icon="add">新建空白图层</button>
+          </div>
           <p id="welcomeNote">首次点击「保存」时选择镜像保存位置。</p>
         </div>
         <div id="notice" role="status" hidden></div>
@@ -95,6 +98,7 @@
         <div class="section imports">
           <button id="folder" class="grow" data-icon="open">从目录导入</button>
           <button id="files" class="grow" data-icon="file">选择文件</button>
+          <button id="cloudFiles" class="grow" data-icon="cloud" hidden>坚果云</button>
         </div>
         <div id="layers"></div>
         <div id="props" hidden>
@@ -157,6 +161,26 @@
     </footer>
     <input type="file" id="fileInput" multiple accept=".fwss,.kml" hidden />
     <input type="file" id="projectInput" accept=".kwmap" hidden />
+    <dialog id="cloudDialog" aria-labelledby="cloudTitle">
+      <div class="row">
+        <h2 id="cloudTitle" class="grow" data-icon="cloud">坚果云 · OpenList</h2>
+        <button id="cloudRefresh">刷新</button>
+      </div>
+      <nav id="cloudPath" aria-label="当前目录"></nav>
+      <input id="cloudSearch" type="search" placeholder="筛选当前目录" aria-label="筛选当前目录" />
+      <div id="cloudList"></div>
+      <p id="cloudStatus" role="status"></p>
+      <details id="cloudSelected" hidden>
+        <summary id="cloudCount"></summary>
+        <div id="cloudChips"></div>
+      </details>
+      <div class="row">
+        <button id="cloudClear" disabled>清空选择</button>
+        <span class="spacer"></span>
+        <button id="cloudCancel">取消</button>
+        <button class="primary" id="cloudAccept" disabled>导入图层</button>
+      </div>
+    </dialog>
     <dialog id="saveLocation">
       <form method="dialog">
         <h2>保存工作区镜像</h2>

@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>世界迷雾 · 世界行政区等级地图</title>
-<link rel="stylesheet" href="css/app.css?v=1.19" />
+<link rel="stylesheet" href="css/app.css?v=1.21" />
 </head>
 <body>
 <dialog id="fwss-dialog" aria-labelledby="fwss-title">
@@ -14,8 +14,20 @@
   </div>
   <div class="snapshot-body">
     <p id="fwss-help"></p>
+    <div id="fwss-sources" role="group" aria-label="快照来源" hidden>
+      <button class="btn" id="fwss-local" aria-pressed="true">本地文件</button>
+      <button class="btn" id="fwss-cloud" aria-pressed="false">坚果云 · OpenList</button>
+    </div>
+    <div id="fwss-folder" hidden>
+      <span>land-sea</span>
+      <select id="fwss-year" aria-label="快照年份"></select>
+      <select id="fwss-month" aria-label="快照月份"></select>
+      <button class="btn" id="fwss-latest">查找最新</button>
+    </div>
     <div class="snapshot-source">
-      <label>完整快照<input id="fwss-file" type="file" accept=".fwss"></label>
+      <label>完整快照<input id="fwss-file" type="file" accept=".fwss">
+        <select id="fwss-remote" aria-label="坚果云快照" hidden></select>
+      </label>
       <label>节点日期<input id="fwss-day" type="date"></label>
       <button class="btn primary" id="fwss-preview" disabled>预览变化</button>
     </div>
@@ -60,7 +72,7 @@
     <label class="hdr-toggle" title="把本节点相对上一节点新增的轨迹点用另一种颜色和尺寸画出来">
       <input type="checkbox" id="chk-point-diff"> 新增轨迹点
     </label>
-    <label class="hdr-toggle" title="把本节点相对上一节点新增/升级的行政区边界用不同颜色画出来">
+    <label class="hdr-toggle" title="对比上一期，标出新增和升级的区县边界，保留当前填色层级">
       <input type="checkbox" id="chk-region-highlight"> 新增/升级区界
     </label>
     <div class="hdr-timeline" title="拖动切换节点">
@@ -222,7 +234,7 @@
         <img class="img" alt="" hidden>
         <div class="body"></div>
       </div>
-      <div id="hud" class="hud">v1.19 · @AmaiAya</div>
+      <div id="hud" class="hud">v1.21 · @AmaiAya</div>
       <div class="attrib" id="attrib">© OpenStreetMap contributors</div>
       <div id="editor">
         <div class="head">
@@ -294,6 +306,6 @@
 
 <div id="toast"></div>
 
-<script type="module" src="js/app.js?v=1.19"></script>
+<script type="module" src="js/app.js?v=1.21"></script>
 </body>
 </html>

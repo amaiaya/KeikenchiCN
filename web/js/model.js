@@ -52,6 +52,7 @@ export class Model {
         loaded: false,
         visible: true,
         counted: true,
+        pendingLevels: new Map(),
         levelCache: new Map(),   // 层级索引 -> { geo, bboxes, anchors, paths, starts, leaves }
         // 默认显示最粗一级行政区；用户改过的层级记录在 localStorage 里
         level: ds.levels.some((lv) => lv.index === saved) ? saved : fallback,
@@ -140,6 +141,14 @@ export class Model {
   /** 载入某个层级的几何与「节点 → 末级区域」映射 */
   async loadLevel(ds, index) {
     if (ds.levelCache.has(index)) return ds.levelCache.get(index);
+    // 切换显示层级和高亮可能同时请求同一份县级几何。
+    if (!ds.pendingLevels.has(index)) {
+      ds.pendingLevels.set(index, this.fetchLevel(ds, index).finally(() => ds.pendingLevels.delete(index)));
+    }
+    return ds.pendingLevels.get(index);
+  }
+
+  async fetchLevel(ds, index) {
     const info = ds.levels.find((lv) => lv.index === index);
     if (!info) throw new Error(`${ds.id} 没有第 ${index} 级数据`);
     if (!ds.levelData) {
@@ -163,6 +172,45 @@ export class Model {
     ds.levelCache.set(index, entry);
     ds.loaded = true;
     return entry;
+  }
+
+  /** 时间轴列表和区界高亮共用末级标签差异，不受省市汇总等级影响。 */
+  regionChanges(fromDate, toDate) {
+    const before = this.ensureEffective(fromDate);
+    const after = this.ensureEffective(toDate);
+    const changes = [];
+    for (const ds of this.datasets) {
+      const a = before.get(ds.id), b = after.get(ds.id);
+      for (let i = 0; i < ds.regions; i++) {
+        if (b[i] < a[i]) changes.push({ ds, index: i, path: ds.paths[i], from: a[i], to: b[i] });
+      }
+    }
+    return changes;
+  }
+
+  /** 原始区域顺序与边界顺序可能不同，多个末级条目也可能共用一条区界。 */
+  async regionHighlightCodes(changes) {
+    const byDataset = new Map();
+    for (const { ds, index, from } of changes) {
+      if (!ds.visible) continue;
+      if (!byDataset.has(ds)) byDataset.set(ds, new Map());
+      byDataset.get(ds).set(index, from === NONE_INDEX ? 1 : 2);
+    }
+    const codes = new Map();
+    for (const [ds, rows] of byDataset) {
+      const leaf = ds.levels.find((lv) => lv.leaf);
+      const entry = await this.loadLevel(ds, leaf.index);
+      for (let i = 0; i < entry.regions; i++) {
+        for (let k = entry.starts[i]; k < entry.starts[i + 1]; k++) {
+          const code = rows.get(entry.leaves[k]);
+          if (code) {
+            codes.set(ds.offset + i, code);
+            break;
+          }
+        }
+      }
+    }
+    return codes;
   }
 
   /** 当前层级下每个显示区域的标签 */

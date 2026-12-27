@@ -1,6 +1,7 @@
 import { amapLayer } from './amap.js';
 import { saveProject, projectPicker, localNames, localFile } from './projects.js';
 import { icon, preview } from './ui.js';
+import { bindOpenList } from './openlist.js';
 import {
   job,
   native,
@@ -661,7 +662,7 @@ async function open() {
   if (!/\.kwmap$/i.test(handle.name)) throw Error('请打开 .kwmap 镜像');
   await openProject(await handle.getFile(), handle);
 }
-async function importFiles(files, dir) {
+async function importFiles(files, dir, databases = []) {
   if (!files.length) return;
   if (files.length === 1 && /\.kwmap$/i.test(files[0].name)) return openProject(files[0], null);
   if (!files.every((f) => allowed(f.name)))
@@ -697,8 +698,10 @@ async function importFiles(files, dir) {
     } catch (e) {
       throw Error(file.name + ' · ' + e.message);
     }
+    const database = databases[items.length];
+    const name = database ? database + ' · ' + stem(file.name) : stem(file.name);
     items.push({
-      ...layer(type, stem(file.name), layers.length + items.length),
+      ...layer(type, name, layers.length + items.length),
       ...data,
       source: file.name,
       folder: dir?.name,
@@ -724,6 +727,7 @@ async function folderImport(dir) {
   await importFiles(await Promise.all(indexes.map((i) => handles[i].getFile())), dir);
 }
 action('folder', '等待选择目录', async () => folderImport(await pickDirectory()));
+bindOpenList((files, databases) => perform('导入坚果云文件', () => importFiles(files, null, databases)));
 $('start').onclick = () => $('folder').click();
 $('files').onclick = $('startFile').onclick = () => $('fileInput').click();
 $('fileInput').onchange = (e) => {

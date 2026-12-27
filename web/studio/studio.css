@@ -393,8 +393,13 @@ dialog {
 #welcome button {
   min-height: 36px;
 }
-#startBlank {
-  margin: 0 auto 12px;
+.welcomeMore {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.welcomeMore button {
   border: 0;
   color: var(--blue);
   font-size: 13px;
@@ -492,8 +497,10 @@ summary {
   padding: 10px 12px;
 }
 .imports {
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line);
 }
+.imports button { flex-basis: auto; padding-inline: 5px; }
 #layers {
   min-height: 106px;
   max-height: 45vh;
@@ -724,6 +731,39 @@ dialog h2 {
 dialog::backdrop {
   background: #22262c55;
 }
+#cloudDialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(620px, 95vw);
+}
+#cloudPath { display: flex; flex-wrap: wrap; align-items: center; }
+#cloudPath button { border: 0; color: var(--blue); padding-inline: 3px; }
+#cloudPath button + button::before { content: '›'; color: var(--muted); }
+#cloudSearch { border: 1px solid var(--line); padding: 7px; cursor: text; }
+#cloudList, #cloudChips { overflow: auto; border: 1px solid var(--line); }
+#cloudList { height: 40dvh; min-height: 80px; }
+#cloudChips { max-height: 15dvh; }
+#cloudList > *, #cloudChips button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  justify-content: start;
+  text-align: left;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid #e7e8eb;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#cloudList small { margin-left: auto; white-space: nowrap; }
+#cloudList .icon { color: var(--blue); }
+#cloudList label:hover { background: var(--hover); }
+#cloudList label:has(:checked) { background: var(--active); }
+#cloudStatus { overflow-wrap: anywhere; }
 #options {
   overflow: auto;
   max-height: 48dvh;

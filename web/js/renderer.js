@@ -411,17 +411,6 @@ export class MapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.regionTexW, this.regionTexH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.regionData);
-    // 高亮（新增/升级行政区）用：与 regionTex 同尺寸，R 通道 0=普通 1=新增 2=升级
-    this.highlightData = new Uint8Array(this.regionTexW * this.regionTexH * 4);
-    if (this.highlightTex) gl.deleteTexture(this.highlightTex);
-    this.highlightTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.highlightTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.regionTexW, this.regionTexH, 0,
-                  gl.RGBA, gl.UNSIGNED_BYTE, this.highlightData);
     this.meshes.clear();
     this.builtKey = '';
   }
@@ -484,8 +473,6 @@ export class MapRenderer {
     this.lods = null;
     this.regionTex = null;
     this.regionData = null;
-    this.highlightTex = null;
-    this.highlightData = null;
     this.tiles?.clear();
     this.tileMeshCache?.clear();
     this.tileAttribs?.clear();
@@ -778,6 +765,7 @@ export class MapRenderer {
           gl.deleteBuffer(mesh.vertexBuffer);
           gl.deleteBuffer(mesh.indexBuffer);
           gl.deleteBuffer(mesh.lineBuffer);
+          if (mesh.extraLines) gl.deleteBuffer(mesh.extraLines.lineBuffer);
           this.meshes.delete(ds.id);
         }
         continue;
@@ -785,6 +773,7 @@ export class MapRenderer {
       // 仅在经纬度与屏幕轴单调对应的投影中按线段端点裁剪。
       const clipGeometry = view.scale >= 512 && (view.proj === 'mercator' || view.proj === 'equirect');
       this.buildMesh(ds, mesh, tol, buildRect, display, bucket, clipGeometry);
+      this.meshes.get(ds.id).buildRect = buildRect;
     }
     // 大陆蒙版只需要一张：用首次拿到的大陆几何画一次就够（国家级轮廓与层级无关）
     if (!this.chinaMask) {
@@ -864,6 +853,14 @@ export class MapRenderer {
       }
     }
 
+    const segs = this.ringSegments(rings, pointCount);
+    cached = { verts, indices: new Uint32Array(indices), segs };
+    if (cache.size > 15000) cache.clear();
+    cache.set(key, cached);
+    return cached;
+  }
+
+  ringSegments(rings, pointCount) {
     const segs = new Float32Array(pointCount * 4);
     let sp = 0;
     for (const pts of rings) {
@@ -877,10 +874,56 @@ export class MapRenderer {
       }
     }
 
-    cached = { verts, indices: new Uint32Array(indices), segs };
-    if (cache.size > 15000) cache.clear();
-    cache.set(key, cached);
-    return cached;
+    return segs;
+  }
+
+  // 末级视图直接复用现有线段。上级视图只为本期变化的末级区域上传轮廓，
+  // 不生成额外填色三角形，也不改变当前层级的拾取、文字或边界。
+  highlightLines(ds, mesh) {
+    if (mesh.display.info.leaf) return mesh;
+    const leaf = ds.levels.find((lv) => lv.leaf);
+    const entry = ds.levelCache.get(leaf.index);
+    if (!entry) return null;
+    const rect = mesh.buildRect;
+    const extra = mesh.extraLines;
+    if (extra && extra.codes === this.highlightCodes && extra.tol === this.builtTol
+        && extra.rect === rect) return extra;
+    const { regionRingStart } = entry.geo;
+    const bounds = entry.bboxes;
+    const regionSegs = new Map();
+    const parts = [];
+    let size = 0;
+    for (const gid of this.highlightCodes.keys()) {
+      const i = gid - ds.idOffset;
+      if (i < 0 || i >= entry.regions) continue;
+      const b = 4 * i;
+      if (rect && (bounds[b + 2] < rect[0] || bounds[b] > rect[2] ||
+                   bounds[b + 3] < rect[1] || bounds[b + 1] > rect[3])) continue;
+      const rings = [];
+      let points = 0;
+      for (let r = regionRingStart[i]; r < regionRingStart[i + 1]; r++) {
+        const pts = this.ringPoints(entry, r, this.builtTol);
+        if (!pts) continue;
+        rings.push(pts);
+        points += pts.length / 2;
+      }
+      if (!points) continue;
+      regionSegs.set(gid, [size / 4, points]);
+      parts.push(this.ringSegments(rings, points));
+      size += points * 4;
+    }
+    if (!size && !extra) return null;
+    const gl = this.gl;
+    const lineBuffer = extra?.lineBuffer || gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, size * 4, gl.DYNAMIC_DRAW);
+    let offset = 0;
+    for (const part of parts) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, offset, part);
+      offset += part.byteLength;
+    }
+    mesh.extraLines = { lineBuffer, regionSegs, rect, tol: this.builtTol, codes: this.highlightCodes };
+    return mesh.extraLines;
   }
 
   buildMesh(ds, existing, tol, buildRect, display, bucket, clipGeometry) {
@@ -1262,7 +1305,9 @@ export class MapRenderer {
     gl.bindVertexArray(null);
 
     // 边界
-    if (this.options.showBorders && this.options.borderWidth > 0) {
+    const borders = this.options.showBorders && this.options.borderWidth > 0;
+    const hl = this.options.highlightRegions && this.highlightCodes?.size;
+    if (borders || hl) {
       const lp = this.lineProg;
       gl.useProgram(lp.program);
       this.applyCommonUniforms(lp, view);
@@ -1270,12 +1315,6 @@ export class MapRenderer {
       const adaptive = Math.min(2.2, Math.max(0.4, Math.sqrt(view.scale / 4)));
       gl.uniform1f(lp.uniforms.uWidth, this.options.borderWidth * adaptive * this.dpr);
       gl.uniform4fv(lp.uniforms.uColor, this.options.borderColor);
-      // 拖动/缩放期间跳过高亮那一遍，避免多一次全量边界绘制
-      const hl = this.options.highlightRegions && !this.options.lowDetail
-        && this.highlightCodes && this.highlightCodes.size;
-      gl.uniform4fv(lp.uniforms.uNewColor, this.options.newRegionColor || [1, 0.55, 0, 1]);
-      gl.uniform4fv(lp.uniforms.uUpgradeColor, this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1]);
-
       const bindRange = (mesh, startSeg) => {
         gl.bindBuffer(gl.ARRAY_BUFFER, mesh.lineBuffer);
         gl.enableVertexAttribArray(0);
@@ -1287,31 +1326,35 @@ export class MapRenderer {
       };
 
       // 第一遍：所有边界用标准颜色铺一遍
-      for (const ds of this.datasets) {
-        const mesh = this.meshes.get(ds.id);
-        if (!ds.visible || !mesh || !mesh.segmentCount) continue;
-        if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
-        gl.bindVertexArray(mesh.lineVao);
-        bindRange(mesh, 0);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
+      if (borders) {
+        for (const ds of this.datasets) {
+          const mesh = this.meshes.get(ds.id);
+          if (!ds.visible || !mesh || !mesh.segmentCount) continue;
+          if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
+          gl.bindVertexArray(mesh.lineVao);
+          bindRange(mesh, 0);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.segmentCount);
+        }
       }
 
       // 第二遍：只把新增/升级的行政区边界再画一次，盖住下面的标准边界
       if (hl) {
         gl.uniform1f(lp.uniforms.uWidth,
-          this.options.borderWidth * adaptive * this.dpr * (this.options.highlightWidth || 2.4));
+          Math.max(2, this.options.borderWidth * adaptive * (this.options.highlightWidth || 2.4)) * this.dpr);
         const newColor = this.options.newRegionColor || [1, 0.55, 0, 1];
         const upColor = this.options.upgradeRegionColor || [0.55, 0.15, 0.85, 1];
         for (const ds of this.datasets) {
           const mesh = this.meshes.get(ds.id);
-          if (!ds.visible || !mesh || !mesh.regionSegs) continue;
+          if (!ds.visible || !mesh) continue;
+          const lines = this.highlightLines(ds, mesh);
+          if (!lines?.regionSegs.size) continue;
           if (lp.uniforms.uGcjMode) gl.uniform1i(lp.uniforms.uGcjMode, boundaryGcjMode(this.gcjProfile, ds.id));
           let bound = false;
           for (const [gid, code] of this.highlightCodes) {
-            const range = mesh.regionSegs.get(gid);
+            const range = lines.regionSegs.get(gid);
             if (!range) continue;
             if (!bound) { gl.bindVertexArray(mesh.lineVao); bound = true; }
-            bindRange(mesh, range[0]);
+            bindRange(lines, range[0]);
             gl.uniform4fv(lp.uniforms.uColor, code === 1 ? newColor : upColor);
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, range[1]);
           }

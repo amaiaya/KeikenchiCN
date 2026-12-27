@@ -1,11 +1,11 @@
 /**
  * 交互式「世界迷雾」行政区地图主程序。
  */
-import { bindSnapshots } from './snapshots.js?v=1.19';
+import { bindSnapshots } from './snapshots.js?v=1.21';
 import { PilgrimageLayer } from './pilgrimage.js?v=1.17';
-import { MapRenderer } from './renderer.js?v=1.19';
+import { MapRenderer } from './renderer.js?v=1.20';
 import { View, LabelLayer } from './view.js?v=1.16';
-import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.19';
+import { Model, LABELS, LABEL_CN, LABEL_FULL, DEFAULT_COLORS, NONE_INDEX } from './model.js?v=1.20';
 import { PROJECTIONS, screenToLonLat, gcj2wgs, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo } from './projections.js?v=1.15';
 import { loadPoints, loadIntervals } from './geo.js?v=1.19';
 
@@ -52,7 +52,7 @@ const BASEMAPS = {
 };
 
 // 站点版本号：每次改动都往上加（1.00 → 1.01 → …）
-const APP_VERSION = '1.19';
+const APP_VERSION = '1.21';
 
 const state = {
   manifest: null,
@@ -172,7 +172,6 @@ async function boot() {
   renderer.setDatasets(state.model.datasets);
   renderer.setPalette(state.palette);
   refreshLabels();
-  refreshRegionHighlight();
 
   buildBasemapAttrib();  // 默认无底图
   await applyHash(view) || view.fitToData(state.model.datasets.filter((d) => d.visible));
@@ -227,7 +226,7 @@ async function boot() {
     date: state.model.date,
     highlightOn: !!state.appearance.showRegionHighlight,
     optOn: !!(state.renderer && state.renderer.options.highlightRegions),
-    codes: regionHighlightCodes_cached ? regionHighlightCodes_cached.size : -1,
+    codes: renderer.highlightCodes?.size ?? 0,
     ready: !!(state.model && state.renderer && state.renderer.datasets.length),
   });
   window.__keikenchiLib = { state, renderer, refreshRegionHighlight, regionHighlightCodes, boundaryGcjMode, pointsGcjMode, isTwCore, isTwRegion, isHkMo };
@@ -721,7 +720,6 @@ function applyAppearance() {
   // 滑块是「透明度」：拉满 = 全透明，所以渲染用的 alpha 取反
   state.renderer.options.pointAlpha = 1 - ap.pointAlpha / 100;
   state.renderer.options.showPoints = ap.showPoints;
-  if (state.model && state.renderer && !regionHighlightCodes_cached.size) refreshRegionHighlight();
   const diff = hexToRgb(ap.diffColor);
   state.renderer.options.diffColor = [diff[0], diff[1], diff[2], 0.95];
   state.renderer.options.diffSize = ap.diffSize / 10;
@@ -837,6 +835,7 @@ function bindAppearance() {
     state.appearance = { ...DEFAULT_APPEARANCE, colors: [...DEFAULT_APPEARANCE.colors] };
     saveAppearance();
     applyAppearance();
+    refreshRegionHighlight();
     toast('外观已恢复默认');
   };
 
@@ -971,72 +970,31 @@ async function doSave(mode) {
 // ---------------------------------------------------------------------------
 // 其它 UI 刷新
 // ---------------------------------------------------------------------------
-/**
- * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
- * 直接复用模型里已经算好的有效标签，不重算任何东西。
- */
-/** 某个日期、某个层级下，每个显示区域的有效标签（取所属末级区域里最好的那个） */
-function levelLabelsAt(ds, eff) {
-  const entry = ds.levelCache && ds.levelCache.get(ds.level);
-  if (!entry) return null;
-  const out = new Int8Array(entry.regions);
-  for (let i = 0; i < entry.regions; i++) {
-    let best = NONE_INDEX;
-    for (let k = entry.starts[i]; k < entry.starts[i + 1]; k++) {
-      const v = eff[entry.leaves[k]];
-      if (v < best) best = v;
-    }
-    out[i] = best;
-  }
-  return out;
-}
-
-/**
- * 当前节点相对上一节点「新增 / 升级」的行政区，用于给边界上色。
- * 按「当前显示的层级」统计，所以切层级后也成立；数据直接复用模型算好的有效标签。
- */
-let regionHighlightCache = { key: '', map: new Map() };
-
 function regionHighlightCodes() {
-  const dates = state.model.availableDates;
-  const idx = dates.indexOf(state.model.date);
-  const levels = state.model.datasets.map((ds) => ds.level).join(',');
-  const key = state.model.date + '|' + levels;
-  const map = new Map();
-  if (idx <= 0) return map;
-  const prev = state.model.ensureEffective(dates[idx - 1]);
-  const cur = state.model.ensureEffective(state.model.date);
-  if (regionHighlightCache.key === key && regionHighlightCache.prev === prev && regionHighlightCache.cur === cur) {
-    return regionHighlightCache.map;
-  }
-  for (const ds of state.model.datasets) {
-    if (!ds.display) continue;
-    const a0 = prev.get(ds.id);
-    const b0 = cur.get(ds.id);
-    if (!a0 || !b0) continue;
-    const A = levelLabelsAt(ds, a0);
-    const B = levelLabelsAt(ds, b0);
-    if (!A || !B) continue;
-    for (let i = 0; i < A.length; i++) {
-      if (B[i] < A[i]) map.set(ds.idOffset + i, A[i] === NONE_INDEX ? 1 : 2);
-    }
-  }
-  regionHighlightCache = { key, map, prev, cur };
-  return map;
+  const model = state.model;
+  const days = model.availableDates;
+  const previous = days[days.indexOf(model.date) - 1];
+  return model.regionHighlightCodes(previous ? model.regionChanges(previous, model.date) : []);
 }
 
-function applyRegionHighlight() {
-  if (!state.renderer) return;
-  const on = state.appearance.showRegionHighlight;
-  state.renderer.options.highlightRegions = on;
-  state.renderer.setHighlightCodes(on ? regionHighlightCodes_cached : null);
-}
+let highlightRequest = 0;
 
-let regionHighlightCodes_cached = new Map();
-
-function refreshRegionHighlight() {
-  regionHighlightCodes_cached = regionHighlightCodes();
-  applyRegionHighlight();
+async function refreshRegionHighlight() {
+  const request = ++highlightRequest;
+  const renderer = state.renderer;
+  renderer.options.highlightRegions = state.appearance.showRegionHighlight;
+  renderer.setHighlightCodes(null);
+  state.needsRender = true;
+  if (!renderer.options.highlightRegions) return;
+  try {
+    const codes = await regionHighlightCodes();
+    // 首次加载末级边界期间可能已切换日期、隐藏数据集或关闭开关。
+    if (request !== highlightRequest) return;
+    renderer.setHighlightCodes(codes);
+    state.needsRender = true;
+  } catch (err) {
+    if (request === highlightRequest) toast(`区界高亮加载失败：${err.message}`, true);
+  }
 }
 
 function gotoDate(index) {
@@ -1281,7 +1239,7 @@ function renderTimeline() {
     box.innerHTML = '<div class="empty">这是最早一期记录</div>';
     return;
   }
-  const deltas = diffDates(prev.date, cur.date);
+  const deltas = state.model.regionChanges(prev.date, cur.date);
   if (!deltas.length) {
     box.innerHTML = '<div class="empty">与上一期相比没有标签变化</div>';
     return;
@@ -1297,20 +1255,6 @@ function renderTimeline() {
       <b>${LABEL_CN[label]}</b> ${paths.length} 个：<span style="color:var(--muted)">${paths.sort().map(escapeHtml).join('、')}</span></div>`;
   }
   box.innerHTML = html;
-}
-
-function diffDates(fromDate, toDate) {
-  const out = [];
-  const a = state.model.ensureEffective(fromDate);
-  const b = state.model.ensureEffective(toDate);
-  for (const ds of state.model.datasets) {
-    const A = a.get(ds.id);
-    const B = b.get(ds.id);
-    for (let i = 0; i < ds.regions; i++) {
-      if (B[i] < A[i]) out.push({ path: ds.paths[i], to: B[i], from: A[i] });
-    }
-  }
-  return out;
 }
 
 function renderPending() {
